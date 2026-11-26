@@ -1,0 +1,325 @@
+[
+    {
+        "id": "18a8ee3e9b1b33b4",
+        "type": "tab",
+        "label": "Flow 1",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "amr_tab_1",
+        "type": "tab",
+        "label": "AMR-IX1 Telemetry",
+        "disabled": false
+    },
+    {
+        "id": "local_mosquitto",
+        "type": "mqtt-broker",
+        "name": "Local Mosquitto",
+        "broker": "localhost",
+        "port": "1883",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true
+    },
+    {
+        "id": "dash_base_1",
+        "type": "ui-base",
+        "name": "AMR-IX1 Dashboard",
+        "path": "/dashboard",
+        "includeClientData": true,
+        "acceptsClientConfig": [
+            "ui-notification",
+            "ui-control"
+        ]
+    },
+    {
+        "id": "dash_theme_1",
+        "type": "ui-theme",
+        "name": "Dark Industrial",
+        "colors": {
+            "surface": "#1e1e1e",
+            "primary": "#0094ce",
+            "bgPage": "#121212",
+            "groupBg": "#252526",
+            "groupOutline": "#333333"
+        }
+    },
+    {
+        "id": "dash_page_1",
+        "type": "ui-page",
+        "name": "Factory Control Room",
+        "ui": "dash_base_1",
+        "path": "/page1",
+        "icon": "home",
+        "layout": "grid",
+        "theme": "dash_theme_1",
+        "order": 1
+    },
+    {
+        "id": "dash_group_1",
+        "type": "ui-group",
+        "name": "AMR-IX1 Live Status",
+        "page": "dash_page_1",
+        "width": "6",
+        "height": "1",
+        "order": 1
+    },
+    {
+        "id": "dash_group_twin",
+        "type": "ui-group",
+        "name": "3D Digital Twin (Live Pose)",
+        "page": "dash_page_1",
+        "width": "6",
+        "height": "1",
+        "order": 2
+    },
+    {
+        "id": "dash_group_cam",
+        "type": "ui-group",
+        "name": "Inspection RGB Camera",
+        "page": "dash_page_1",
+        "width": "6",
+        "height": "1",
+        "order": 3
+    },
+    {
+        "id": "mqtt_in_node",
+        "type": "mqtt in",
+        "z": "amr_tab_1",
+        "name": "AMR Telemetry",
+        "topic": "amr_ix1/telemetry",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "local_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 260,
+        "wires": [
+            [
+                "split_gas",
+                "split_bat",
+                "split_pose",
+                "ui_3d_twin_template",
+                "ui_camera_template"
+            ]
+        ]
+    },
+    {
+        "id": "split_gas",
+        "type": "function",
+        "z": "amr_tab_1",
+        "name": "Extract Gas",
+        "func": "msg.payload = msg.payload.gas.ch4;\nreturn msg;",
+        "outputs": 1,
+        "x": 390,
+        "y": 120,
+        "wires": [
+            [
+                "ui_gas_gauge_fixed"
+            ]
+        ]
+    },
+    {
+        "id": "split_bat",
+        "type": "function",
+        "z": "amr_tab_1",
+        "name": "Extract Battery",
+        "func": "msg.payload = msg.payload.battery;\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 180,
+        "wires": [
+            [
+                "ui_bat_gauge_fixed"
+            ]
+        ]
+    },
+    {
+        "id": "split_pose",
+        "type": "function",
+        "z": "amr_tab_1",
+        "name": "Format Pose",
+        "func": "let p = msg.payload.pose;\nmsg.payload = `X: ${p.x.toFixed(2)} m | Y: ${p.y.toFixed(2)} m | Yaw: ${p.yaw.toFixed(2)} rad`;\nreturn msg;",
+        "outputs": 1,
+        "x": 390,
+        "y": 240,
+        "wires": [
+            [
+                "ui_pose_text"
+            ]
+        ]
+    },
+    {
+        "id": "ui_pose_text",
+        "type": "ui-text",
+        "z": "amr_tab_1",
+        "group": "dash_group_1",
+        "order": 3,
+        "width": 6,
+        "height": 1,
+        "name": "Robot Pose",
+        "label": "Current Position:",
+        "format": "{{msg.payload}}",
+        "x": 630,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "ui_gas_gauge_fixed",
+        "type": "ui-gauge",
+        "z": "amr_tab_1",
+        "name": "Gas CH4",
+        "group": "dash_group_1",
+        "order": 1,
+        "value": "payload",
+        "valueType": "msg",
+        "width": 3,
+        "height": 3,
+        "gtype": "gauge-half",
+        "gstyle": "rounded",
+        "title": "Gas Sensor (CH4 ppm)",
+        "alwaysShowTitle": false,
+        "units": "ppm",
+        "icon": "",
+        "prefix": "",
+        "suffix": "",
+        "segments": [
+            {
+                "from": "0",
+                "color": "#2ecc71",
+                "text": "",
+                "textType": "label"
+            },
+            {
+                "from": "40",
+                "color": "#f1c40f",
+                "text": "",
+                "textType": "label"
+            },
+            {
+                "from": "75",
+                "color": "#e74c3c",
+                "text": "",
+                "textType": "label"
+            }
+        ],
+        "min": 0,
+        "max": "100",
+        "sizeThickness": "10",
+        "sizeGap": "",
+        "sizeKeyThickness": "12",
+        "className": "",
+        "x": 620,
+        "y": 120,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "ui_bat_gauge_fixed",
+        "type": "ui-gauge",
+        "z": "amr_tab_1",
+        "name": "Battery",
+        "group": "dash_group_1",
+        "order": 2,
+        "value": "payload",
+        "valueType": "msg",
+        "width": 3,
+        "height": 3,
+        "gtype": "gauge-half",
+        "gstyle": "needle",
+        "title": "Battery Level",
+        "alwaysShowTitle": false,
+        "units": "%",
+        "icon": "",
+        "prefix": "",
+        "suffix": "",
+        "segments": [
+            {
+                "from": "0",
+                "color": "#ff1900",
+                "text": "",
+                "textType": "label"
+            },
+            {
+                "from": "40",
+                "color": "#ffff00",
+                "text": "",
+                "textType": "label"
+            },
+            {
+                "from": "75",
+                "color": "#00ff00",
+                "text": "",
+                "textType": "label"
+            }
+        ],
+        "min": 0,
+        "max": "100",
+        "sizeThickness": "10",
+        "sizeGap": "",
+        "sizeKeyThickness": "12",
+        "className": "",
+        "x": 620,
+        "y": 180,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "ui_3d_twin_template",
+        "type": "ui-template",
+        "z": "amr_tab_1",
+        "group": "dash_group_twin",
+        "page": "",
+        "ui": "",
+        "name": "3D Digital Twin Engine",
+        "order": 1,
+        "width": "6",
+        "height": "5",
+        "head": "",
+        "format": "<template>\n  <div ref=\"canvasContainer\" style=\"width: 100%; height: 360px; position: relative; background: #111; border-radius: 8px; overflow: hidden;\">\n    <div style=\"position: absolute; top: 10px; left: 10px; color: #00e5ff; font-family: monospace; font-size: 12px; z-index: 10; background: rgba(0,0,0,0.6); padding: 4px 8px; border-radius: 4px;\">\n      AMR-IX1 DIGITAL TWIN | Drag to Rotate\n    </div>\n  </div>\n</template>\n\n<script>\nexport default {\n  data() {\n    return {\n      robotX: 0,\n      robotY: 0,\n      robotYaw: 0\n    }\n  },\n  watch: {\n    msg: function() {\n      if (this.msg && this.msg.payload && this.msg.payload.pose) {\n        this.robotX = this.msg.payload.pose.x || 0;\n        this.robotY = this.msg.payload.pose.y || 0;\n        this.robotYaw = this.msg.payload.pose.yaw || 0;\n      }\n    }\n  },\n  mounted() {\n    const script = document.createElement('script');\n    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';\n    script.onload = () => this.init3D();\n    document.head.appendChild(script);\n  },\n  methods: {\n    init3D() {\n      const container = this.$refs.canvasContainer;\n      const scene = new THREE.Scene();\n      scene.background = new THREE.Color(0x141619);\n\n      const camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 100);\n      camera.position.set(0, 4.5, 5.5);\n      camera.lookAt(0, 0, 0);\n\n      const renderer = new THREE.WebGLRenderer({ antialias: true });\n      renderer.setSize(container.clientWidth, container.clientHeight);\n      container.appendChild(renderer.domElement);\n\n      // إضاءة المصنع\n      const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);\n      scene.add(ambientLight);\n      const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);\n      dirLight.position.set(5, 10, 7);\n      scene.add(dirLight);\n\n      // أرضية المصنع الشبكية\n      const gridHelper = new THREE.GridHelper(20, 20, 0x0094ce, 0x2c3e50);\n      scene.add(gridHelper);\n\n      // بناء مجسم الروبوت AMR-IX1 (4WD + عمود الكاميرات)\n      const robotGroup = new THREE.Group();\n\n      // الشاسيه الرئيسي\n      const chassisGeo = new THREE.BoxGeometry(0.65, 0.22, 0.48);\n      const chassisMat = new THREE.MeshStandardMaterial({ color: 0xf39c12, metalness: 0.4, roughness: 0.3 });\n      const chassis = new THREE.Mesh(chassisGeo, chassisMat);\n      chassis.position.y = 0.18;\n      robotGroup.add(chassis);\n\n      // العجلات الأربع (Skid-Steer)\n      const wheelGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.08, 20);\n      wheelGeo.rotateX(Math.PI / 2);\n      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.8 });\n      const wheelPositions = [\n        [0.22, 0.11, 0.27], [0.22, 0.11, -0.27],\n        [-0.22, 0.11, 0.27], [-0.22, 0.11, -0.27]\n      ];\n      wheelPositions.forEach(pos => {\n        const wheel = new THREE.Mesh(wheelGeo, wheelMat);\n        wheel.position.set(...pos);\n        robotGroup.add(wheel);\n      });\n\n      // عمود الكاميرات وحساس الـ LiDAR\n      const lidarGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.06, 16);\n      const lidarMat = new THREE.MeshStandardMaterial({ color: 0x00e5ff });\n      const lidar = new THREE.Mesh(lidarGeo, lidarMat);\n      lidar.position.set(0.22, 0.32, 0);\n      robotGroup.add(lidar);\n\n      const mastGeo = new THREE.BoxGeometry(0.06, 0.35, 0.06);\n      const mastMat = new THREE.MeshStandardMaterial({ color: 0x34495e });\n      const mast = new THREE.Mesh(mastGeo, mastMat);\n      mast.position.set(-0.1, 0.45, 0);\n      robotGroup.add(mast);\n\n      const camGeo = new THREE.BoxGeometry(0.1, 0.08, 0.18);\n      const camMat = new THREE.MeshStandardMaterial({ color: 0xe74c3c });\n      const cam = new THREE.Mesh(camGeo, camMat);\n      cam.position.set(-0.08, 0.62, 0);\n      robotGroup.add(cam);\n\n      scene.add(robotGroup);\n\n      // تحريك الكاميرا بالماوس\n      let isDragging = false, prevX = 0, angle = 0;\n      container.addEventListener('mousedown', e => { isDragging = true; prevX = e.clientX; });\n      window.addEventListener('mouseup', () => isDragging = false);\n      container.addEventListener('mousemove', e => {\n        if (!isDragging) return;\n        angle -= (e.clientX - prevX) * 0.01;\n        prevX = e.clientX;\n      });\n\n      const animate = () => {\n        requestAnimationFrame(animate);\n        // مطابقة إحداثيات ROS (X, Y, Yaw) مع إحداثيات 3D\n        robotGroup.position.x = this.robotX;\n        robotGroup.position.z = -this.robotY;\n        robotGroup.rotation.y = this.robotYaw;\n\n        // تتبع الكاميرا للروبوت بسلاسة\n        camera.position.x = robotGroup.position.x + Math.sin(angle) * 3.5;\n        camera.position.z = robotGroup.position.z + Math.cos(angle) * 3.5;\n        camera.lookAt(robotGroup.position);\n\n        renderer.render(scene, camera);\n      };\n      animate();\n    }\n  }\n}\n</script>",
+        "storeOutMessages": true,
+        "passthru": true,
+        "resendOnRefresh": true,
+        "templateScope": "local",
+        "x": 420,
+        "y": 300,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "ui_camera_template",
+        "type": "ui-template",
+        "z": "amr_tab_1",
+        "group": "dash_group_cam",
+        "page": "",
+        "ui": "",
+        "name": "Live Camera Stream",
+        "order": 1,
+        "width": "6",
+        "height": "5",
+        "head": "",
+        "format": "<template>\n  <div style=\"width: 100%; height: 360px; background: #000; display: flex; align-items: center; justify-content: center; border-radius: 8px; overflow: hidden; position: relative;\">\n    <img src=\"http://localhost:8080/stream?topic=/camera/image&type=mjpeg\" alt=\"Waiting for ROS 2 Camera Stream (/camera/image)...\" style=\"width: 100%; height: 100%; object-fit: contain; color: #888; font-family: monospace;\" />\n  </div>\n</template>",
+        "noerr": 0,
+        "storeOutMessages": true,
+        "passthru": true,
+        "resendOnRefresh": true,
+        "templateScope": "local",
+        "className": "",
+        "x": 400,
+        "y": 360,
+        "wires": [
+            []
+        ]
+    }
+]
