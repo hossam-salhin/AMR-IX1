@@ -2502,3 +2502,35 @@ Make the inspection mission safer to run (no silent localization reset), indepen
 
 ### Remaining Work (mission hardening)
 Navigation timeout with goal cancellation, handling of Ctrl+C, a failure policy (retry or skip), a pose check after the robot has settled, and a check that the waypoint file is aligned with the loaded `/map`.
+
+---
+
+## Session 22 — Remote Monitoring, Telemetry Bridge & Digital Twin Foundation (Dashboard Phase 1)
+**Context & Continuity:**  
+Building on the autonomous inspection mission and rosbag recording (`mission_bag_0`) completed in Session 21, this session initiates the remote monitoring and Digital Twin track (Dashboard Phase 1). All existing navigation, localization, and mission execution workflows (`inspection_mission.py`, `waypoint_recorder.py`, Gazebo, and Nav2) remain fully intact and unaffected—allowing seamless fallback to standalone mission testing or future mission hardening (e.g., navigation timeouts and Ctrl+C handling noted in Session 21) at any time. The dashboard bridge is strictly decoupled via standard ROS 2 topics so the upcoming physical robot (Raspberry Pi 5 + ESP32 + RPLIDAR C1) can replace simulation nodes without bridge modifications.
+
+### Changes
+- **`src/amr_dashboard_bridge`:**
+  - `telemetry_node.py`: Rewritten to comply with MQTT Contract v1 (`amr_ix1/<robot_id>/...`). Uses TF `map -> base_footprint` (`"source": "tf"`) as primary pose with automatic fallback to `/diff_drive_controller/odom` (`"source": "odom"`), supports `paho-mqtt` 1.x/2.x, survives broker downtime at startup via `connect_async`, and publishes Last Will & Testament (`status` online/offline, QoS 1 retained), `telemetry/pose` (10 Hz), `telemetry/joints` (10 Hz), `telemetry/sensors` (2 Hz), `mission/status` (QoS 1 retained), `mission/waypoints` (QoS 1 retained), and downsampled `mission/path` (on change).
+  - `gas_sim_node.py` & `battery_sim_node.py`: Added modular sensor simulators publishing `/gas/ch4` (`std_msgs/Float32`, 2D Gaussian plumes near `valve_1` and `pump_2`) and `/battery_state` (`sensor_msgs/BatteryState`, speed- and idle-current discharge).
+  - `config/bridge_params.yaml` & `config/sim_sensors.yaml`: Externalized MQTT credentials, topic names, TF frames, rates, and leak/battery parameters.
+  - `launch/bridge.launch.py`, `package.xml`, `setup.py`: Added unified launch file with `use_sim_sensors:=true|false` toggle (to switch off simulated sensors on real hardware) and updated package dependencies/install rules.
+- **`src/amr_ix1_mission`:**
+  - `inspection_mission.py`: Added publishers for `/mission/waypoints` and `/mission/status` (`std_msgs/String` JSON) across mission lifecycle states (`idle`, `navigating`, `inspecting`, `completed`), keeping all existing navigation and capture behavior unchanged.
+- **`dashboard/` & `docs/`:**
+  - `dashboard/mosquitto/amr_ix1.conf` & `dashboard/mosquitto/acl`: Configured Mosquitto (`allow_anonymous false`, password file, role-based ACLs for `bridge_user` and `dashboard_user`, and WebSockets listener on port `9001`).
+  - `dashboard/node-red/flows.json`: Updated FlowFuse Dashboard 2.0 to subscribe to MQTT Contract v1, display live gauges/status/mission progress, render the interactive Three.js 3D digital twin (pose, wheel rotation, camera pitch, station beacons, Nav2 path), and stream `/camera/image` via `web_video_server` (`:8080`) using dynamic LAN hostname resolution.
+  - `docs/mqtt_contract.md`: Documented MQTT Contract v1 topics, QoS/retention rules, ACLs, and JSON payload schemas.
+
+### Build and Runtime Verification
+- Built `amr_dashboard_bridge` and `amr_ix1_mission` cleanly with `colcon build --symlink-install`.
+- Verified offline playback against Phase 0 rosbag (`ros2 bag play ... --clock` + `ros2 launch amr_dashboard_bridge bridge.launch.py use_sim_time:=true use_sim_sensors:=true`): confirmed authenticated `mosquitto_sub` reception, anonymous connection rejection, ACL write isolation, live Three.js twin motion, and MJPEG camera streaming on `:8080`.
+
+### Limitations
+- The Three.js digital twin currently uses procedural primitive geometry and a grid floor rather than the `/map` `OccupancyGrid` texture or `.STL` meshes from `amr_ix1_description`.
+- Dashboard alert events (`events/alerts`) and bidirectional command topics (`cmd/#`) are reserved in the contract/ACL for Phase 3.
+
+### Remaining Work (Dashboard Phase 2 / 3 & Hardware Bringup)
+- Render the `/map` `OccupancyGrid` (or `Main_AMR_IX1_map.pgm`) and `.STL` robot meshes inside the Three.js digital twin (Phase 2).
+- Implement threshold alert publishing (`events/alerts`) and dashboard-to-robot control commands (`cmd/#`) (Phase 3).
+- When bringing up real hardware (Raspberry Pi 5 + ESP32), launch with `use_sim_time:=false use_sim_sensors:=false` and publish real MQ-4 and battery readings to `/gas/ch4` and `/battery_state`.

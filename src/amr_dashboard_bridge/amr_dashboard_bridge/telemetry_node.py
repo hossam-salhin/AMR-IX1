@@ -1,67 +1,447 @@
 import json
 import math
-import random
-import rclpy
-from rclpy.node import Node
-from nav_msgs.msg import Odometry
+import os
+import time
+from typing import Any, Dict, List, Optional
+
+from ament_index_python.packages import get_package_share_directory
 import paho.mqtt.client as mqtt
+import rclpy
+from nav_msgs.msg import Odometry, Path
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import BatteryState, JointState
+from std_msgs.msg import Float32, String
+import tf2_ros
+import yaml
 
 
-def quaternion_to_yaw(q):
-    """تحويل زاوية الدوران من Quaternion إلى Euler Yaw بالراديان"""
+def quaternion_to_yaw(q) -> float:
     siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
     cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
     return math.atan2(siny_cosp, cosy_cosp)
 
 
+def make_mqtt_client(client_id: str) -> mqtt.Client:
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    return mqtt.Client(client_id=client_id)
+
+
+def resolve_waypoints_path(waypoints_file: str) -> str:
+    expanded = os.path.expanduser(waypoints_file)
+    if os.path.isabs(expanded) and os.path.exists(expanded):
+        return expanded
+    pkg_share = get_package_share_directory("amr_ix1_mission")
+    return os.path.join(pkg_share, "config", expanded)
+
+
 class AMRTelemetryBridge(Node):
     def __init__(self):
-        super().__init__('amr_telemetry_bridge')
+        super().__init__("amr_telemetry_bridge")
 
-        # الاتصال بسيرفر Mosquitto المحلي
-        self.mqtt_client = mqtt.Client()
-        self.mqtt_client.connect('localhost', 1883, 60)
+        # Parameters
+        self.declare_parameter("robot_id", "ix1")
+        self.declare_parameter("mqtt_host", "localhost")
+        self.declare_parameter("mqtt_port", 1883)
+        self.declare_parameter("mqtt_username", "")
+        self.declare_parameter("mqtt_password", "")
+        self.declare_parameter("map_frame", "map")
+        self.declare_parameter("base_frame", "base_footprint")
+        self.declare_parameter("odom_topic", "/diff_drive_controller/odom")
+        self.declare_parameter("joint_states_topic", "/joint_states")
+        self.declare_parameter("plan_topic", "/plan")
+        self.declare_parameter("gas_topic", "/gas/ch4")
+        self.declare_parameter("battery_topic", "/battery_state")
+        self.declare_parameter("mission_status_topic", "/mission/status")
+        self.declare_parameter("mission_waypoints_topic", "/mission/waypoints")
+        self.declare_parameter("cam_joint_name", "cam_stand_joint")
+        self.declare_parameter("waypoints_file", "inspection_waypoints_main_map.yaml")
+        self.declare_parameter("pose_rate_hz", 10.0)
+        self.declare_parameter("joints_rate_hz", 10.0)
+        self.declare_parameter("sensors_rate_hz", 2.0)
+
+        self.robot_id = str(self.get_parameter("robot_id").value)
+        self.mqtt_host = str(self.get_parameter("mqtt_host").value)
+        self.mqtt_port = int(self.get_parameter("mqtt_port").value)
+        mqtt_user = str(self.get_parameter("mqtt_username").value)
+        mqtt_pass = str(self.get_parameter("mqtt_password").value)
+        self.map_frame = str(self.get_parameter("map_frame").value)
+        self.base_frame = str(self.get_parameter("base_frame").value)
+
+        odom_topic = str(self.get_parameter("odom_topic").value)
+        joint_topic = str(self.get_parameter("joint_states_topic").value)
+        plan_topic = str(self.get_parameter("plan_topic").value)
+        gas_topic = str(self.get_parameter("gas_topic").value)
+        battery_topic = str(self.get_parameter("battery_topic").value)
+        mission_status_topic = str(self.get_parameter("mission_status_topic").value)
+        mission_waypoints_topic = str(self.get_parameter("mission_waypoints_topic").value)
+        self.cam_joint_name = str(self.get_parameter("cam_joint_name").value)
+        waypoints_file = str(self.get_parameter("waypoints_file").value)
+
+        pose_rate = float(self.get_parameter("pose_rate_hz").value)
+        joints_rate = float(self.get_parameter("joints_rate_hz").value)
+        sensors_rate = float(self.get_parameter("sensors_rate_hz").value)
+
+        self.base_topic = f"amr_ix1/{self.robot_id}"
+
+        # Fallback waypoints from YAML (overridden if /mission/waypoints publishes)
+        self.stations: List[Dict[str, Any]] = self._load_stations(waypoints_file)
+
+        # State buffers (populated solely from ROS topics)
+        self.pose_x = 0.0
+        self.pose_y = 0.0
+        self.pose_yaw = 0.0
+        self.has_pose = False
+
+        self.odom_x = 0.0
+        self.odom_y = 0.0
+        self.odom_yaw = 0.0
+        self.vx = 0.0
+        self.wz = 0.0
+        self.has_odom = False
+
+        self.cam_pitch = 0.0
+        self.wheels: Dict[str, Dict[str, float]] = {}
+        self.has_joints = False
+
+        self.ch4_ppm: Optional[float] = None
+        self.battery_pct: Optional[float] = None
+        self.battery_v: Optional[float] = None
+
+        self.last_plan_sig: Optional[tuple] = None
+        self.external_mission_active = False
+        self.last_mission_sig: Optional[tuple] = None
+        self.inferred_station_idx = 0
+
+        # TF2
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+        # MQTT setup — non-blocking connect_async survives broker down at startup
+        self.mqtt_connected = False
+        self.mqtt_client = make_mqtt_client(f"amr_ix1_bridge_{self.robot_id}")
+        if mqtt_user:
+            self.mqtt_client.username_pw_set(mqtt_user, mqtt_pass)
+
+        will_payload = json.dumps({"v": 1, "ts": round(time.time(), 3), "state": "offline"})
+        self.mqtt_client.will_set(
+            f"{self.base_topic}/status", payload=will_payload, qos=1, retain=True
+        )
+        self.mqtt_client.on_connect = self._on_mqtt_connect
+        self.mqtt_client.on_disconnect = self._on_mqtt_disconnect
+        self.mqtt_client.reconnect_delay_set(min_delay=1, max_delay=10)
+        self.mqtt_client.connect_async(self.mqtt_host, self.mqtt_port, 60)
         self.mqtt_client.loop_start()
 
-        self.x = 0.0
-        self.y = 0.0
-        self.yaw = 0.0
-        self.battery = 100.0
-
-        # الاشتراك في إحداثيات الروبوت من ROS 2
-        self.odom_sub = self.create_subscription(
-            Odometry,
-            '/diff_drive_controller/odom',
-            self.odom_callback,
-            10
+        qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.VOLATILE,
         )
 
-        # نشر البيانات إلى الـ Dashboard بتردد 10Hz
-        self.timer = self.create_timer(0.1, self.publish_telemetry)
-        self.get_logger().info('AMR-IX1 Telemetry Bridge started and publishing to MQTT!')
+        self.create_subscription(Odometry, odom_topic, self._odom_cb, qos)
+        self.create_subscription(JointState, joint_topic, self._joints_cb, qos)
+        self.create_subscription(Path, plan_topic, self._plan_cb, qos)
+        self.create_subscription(Float32, gas_topic, self._gas_cb, qos)
+        self.create_subscription(BatteryState, battery_topic, self._battery_cb, qos)
+        self.create_subscription(String, mission_status_topic, self._mission_status_cb, qos)
+        self.create_subscription(String, mission_waypoints_topic, self._mission_waypoints_cb, qos)
 
-    def odom_callback(self, msg: Odometry):
-        self.x = msg.pose.pose.position.x
-        self.y = msg.pose.pose.position.y
-        self.yaw = quaternion_to_yaw(msg.pose.pose.orientation)
+        self.create_timer(1.0 / max(0.5, pose_rate), self._publish_pose)
+        self.create_timer(1.0 / max(0.5, joints_rate), self._publish_joints)
+        self.create_timer(1.0 / max(0.2, sensors_rate), self._publish_sensors)
+        self.create_timer(0.5, self._update_inferred_mission)
 
-    def publish_telemetry(self):
-        # محاكاة قراءة الغاز والبطارية مؤقتاً لحين ربط الـ ESP32
-        simulated_ch4 = round(15.0 + random.uniform(-2.0, 5.0), 1)
-        self.battery = max(0.0, round(self.battery - 0.001, 2))
+        self.get_logger().info(
+            f"AMRTelemetryBridge v1 started (base={self.base_topic}, TF={self.map_frame}->{self.base_frame})"
+        )
+
+    def _now_ts(self) -> float:
+        return round(time.time(), 3)
+
+    def _load_stations(self, waypoints_file: str) -> List[Dict[str, Any]]:
+        try:
+            path = resolve_waypoints_path(waypoints_file)
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            raw_stations = data.get("stations", {})
+            stations = []
+            for idx, (name, cfg) in enumerate(raw_stations.items()):
+                stations.append(
+                    {
+                        "index": idx,
+                        "name": name,
+                        "x": round(float(cfg.get("x", 0.0)), 3),
+                        "y": round(float(cfg.get("y", 0.0)), 3),
+                        "yaw": round(float(cfg.get("yaw", 0.0)), 3),
+                        "camera_pitch": round(float(cfg.get("camera_pitch", 0.0)), 3),
+                    }
+                )
+            return stations
+        except Exception as exc:
+            self.get_logger().warning(f"Could not load fallback waypoints '{waypoints_file}': {exc}")
+            return []
+
+    def _publish_waypoints(self, client=None):
+        target = client or self.mqtt_client
+        payload = {
+            "v": 1,
+            "ts": self._now_ts(),
+            "frame": self.map_frame,
+            "total": len(self.stations),
+            "stations": self.stations,
+        }
+        target.publish(f"{self.base_topic}/mission/waypoints", json.dumps(payload), qos=1, retain=True)
+
+    def _publish_mission_status(
+        self, state: str, station: str, index: int, total: int, progress: float
+    ):
+        if not self.mqtt_connected:
+            return
+        sig = (state, station, index, total, round(progress, 1))
+        if sig == self.last_mission_sig:
+            return
+        self.last_mission_sig = sig
 
         payload = {
-            'pose': {
-                'x': round(self.x, 3),
-                'y': round(self.y, 3),
-                'yaw': round(self.yaw, 3)
-            },
-            'battery': self.battery,
-            'gas': {
-                'ch4': simulated_ch4
-            }
+            "v": 1,
+            "ts": self._now_ts(),
+            "state": state,
+            "station": station,
+            "index": index,
+            "total": total,
+            "progress": round(progress, 1),
         }
-        self.mqtt_client.publish('amr_ix1/telemetry', json.dumps(payload))
+        self.mqtt_client.publish(
+            f"{self.base_topic}/mission/status", json.dumps(payload), qos=1, retain=True
+        )
+
+    def _on_mqtt_connect(self, client, userdata, flags, reason_code, properties=None):
+        rc_val = getattr(reason_code, "value", reason_code)
+        if rc_val != 0:
+            self.get_logger().error(f"MQTT connection rejected (code={reason_code})")
+            return
+        self.mqtt_connected = True
+        self.last_mission_sig = None  # Force re-publish of retained mission state on reconnect
+        status_payload = json.dumps({"v": 1, "ts": self._now_ts(), "state": "online"})
+        client.publish(f"{self.base_topic}/status", status_payload, qos=1, retain=True)
+        self._publish_waypoints(client)
+        if self.stations and not self.external_mission_active:
+            self._publish_mission_status(
+                state="idle",
+                station=self.stations[0]["name"],
+                index=0,
+                total=len(self.stations),
+                progress=0.0,
+            )
+        self.get_logger().info(f"Connected to MQTT broker at {self.mqtt_host}:{self.mqtt_port}")
+
+    def _on_mqtt_disconnect(self, client, userdata, disconnect_flags, reason_code=None, properties=None):
+        if self.mqtt_connected:
+            self.get_logger().warning("Disconnected from MQTT broker; auto-reconnecting...")
+        self.mqtt_connected = False
+
+    def _gas_cb(self, msg: Float32):
+        self.ch4_ppm = round(float(msg.data), 2)
+
+    def _battery_cb(self, msg: BatteryState):
+        self.battery_v = round(float(msg.voltage), 2)
+        pct = float(msg.percentage)
+        # Handle both 0.0..1.0 (ROS standard) and 0..100 drivers
+        self.battery_pct = round(pct * 100.0 if pct <= 1.0 else pct, 1)
+
+    def _mission_waypoints_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            if isinstance(data.get("stations"), list):
+                self.stations = data["stations"]
+                if self.mqtt_connected:
+                    self._publish_waypoints()
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /mission/waypoints JSON: {exc}")
+
+    def _mission_status_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            self.external_mission_active = True
+            self._publish_mission_status(
+                state=str(data.get("state", "running")),
+                station=str(data.get("station", "")),
+                index=int(data.get("index", 0)),
+                total=int(data.get("total", len(self.stations))),
+                progress=float(data.get("progress", 0.0)),
+            )
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /mission/status JSON: {exc}")
+
+    def _update_inferred_mission(self):
+        if self.external_mission_active or not self.stations or not self.has_pose:
+            return
+
+        total = len(self.stations)
+        target = self.stations[self.inferred_station_idx]
+        dist = math.hypot(self.pose_x - target["x"], self.pose_y - target["y"])
+
+        if dist < 0.65:
+            state = "inspecting"
+            if self.inferred_station_idx < total - 1 and abs(self.vx) > 0.05:
+                self.inferred_station_idx += 1
+        elif abs(self.vx) > 0.02 or abs(self.wz) > 0.05:
+            state = "navigating"
+        else:
+            state = "idle"
+
+        completed = self.inferred_station_idx + (1.0 if state == "inspecting" else 0.0)
+        progress = min(100.0, (completed / total) * 100.0)
+        self._publish_mission_status(
+            state=state,
+            station=target["name"],
+            index=self.inferred_station_idx,
+            total=total,
+            progress=progress,
+        )
+
+    def _odom_cb(self, msg: Odometry):
+        self.odom_x = msg.pose.pose.position.x
+        self.odom_y = msg.pose.pose.position.y
+        self.odom_yaw = quaternion_to_yaw(msg.pose.pose.orientation)
+        self.vx = msg.twist.twist.linear.x
+        self.wz = msg.twist.twist.angular.z
+        self.has_odom = True
+
+    def _joints_cb(self, msg: JointState):
+        wheels: Dict[str, Dict[str, float]] = {}
+        for idx, name in enumerate(msg.name):
+            pos = msg.position[idx] if idx < len(msg.position) else 0.0
+            vel = msg.velocity[idx] if idx < len(msg.velocity) else 0.0
+            if name == self.cam_joint_name or "cam" in name.lower():
+                self.cam_pitch = round(pos, 4)
+            else:
+                wheels[name] = {"pos": round(pos, 4), "vel": round(vel, 4)}
+        self.wheels = wheels
+        self.has_joints = True
+
+    def _plan_cb(self, msg: Path):
+        if not msg.poses:
+            return
+
+        sampled: List[Dict[str, float]] = []
+        last_x = None
+        last_y = None
+        total = len(msg.poses)
+        step = max(1, total // 120)
+
+        for i in range(0, total, step):
+            p = msg.poses[i].pose.position
+            if last_x is None or math.hypot(p.x - last_x, p.y - last_y) >= 0.15 or i == total - 1:
+                sampled.append({"x": round(p.x, 3), "y": round(p.y, 3)})
+                last_x, last_y = p.x, p.y
+
+        end_p = msg.poses[-1].pose.position
+        if not sampled or (
+            sampled[-1]["x"] != round(end_p.x, 3) or sampled[-1]["y"] != round(end_p.y, 3)
+        ):
+            sampled.append({"x": round(end_p.x, 3), "y": round(end_p.y, 3)})
+
+        if not self.external_mission_active and self.stations:
+            best_idx = min(
+                range(len(self.stations)),
+                key=lambda idx: math.hypot(
+                    end_p.x - self.stations[idx]["x"], end_p.y - self.stations[idx]["y"]
+                ),
+            )
+            self.inferred_station_idx = best_idx
+
+        sig = (len(sampled), sampled[0]["x"], sampled[0]["y"], sampled[-1]["x"], sampled[-1]["y"])
+        if sig == self.last_plan_sig:
+            return
+        self.last_plan_sig = sig
+
+        if not self.mqtt_connected:
+            return
+        payload = {
+            "v": 1,
+            "ts": self._now_ts(),
+            "frame": msg.header.frame_id or self.map_frame,
+            "points": sampled,
+        }
+        self.mqtt_client.publish(f"{self.base_topic}/mission/path", json.dumps(payload), qos=0)
+
+    def _publish_pose(self):
+        if not self.mqtt_connected:
+            return
+        source = "odom"
+        frame = "odom"
+        x, y, yaw = self.odom_x, self.odom_y, self.odom_yaw
+
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.map_frame,
+                self.base_frame,
+                rclpy.time.Time(),
+                timeout=Duration(seconds=0.02),
+            )
+            x = tf.transform.translation.x
+            y = tf.transform.translation.y
+            yaw = quaternion_to_yaw(tf.transform.rotation)
+            frame = self.map_frame
+            source = "tf"
+        except Exception:
+            if not self.has_odom:
+                return
+
+        self.pose_x, self.pose_y, self.pose_yaw = x, y, yaw
+        self.has_pose = True
+
+        payload = {
+            "v": 1,
+            "ts": self._now_ts(),
+            "frame": frame,
+            "x": round(x, 3),
+            "y": round(y, 3),
+            "yaw": round(yaw, 3),
+            "vx": round(self.vx, 3),
+            "wz": round(self.wz, 3),
+            "source": source,
+        }
+        self.mqtt_client.publish(f"{self.base_topic}/telemetry/pose", json.dumps(payload), qos=0)
+
+    def _publish_joints(self):
+        if not self.mqtt_connected or not self.has_joints:
+            return
+        payload = {
+            "v": 1,
+            "ts": self._now_ts(),
+            "cam_stand": {"pitch": self.cam_pitch},
+            "wheels": self.wheels,
+        }
+        self.mqtt_client.publish(f"{self.base_topic}/telemetry/joints", json.dumps(payload), qos=0)
+
+    def _publish_sensors(self):
+        if not self.mqtt_connected:
+            return
+        if self.ch4_ppm is None and self.battery_pct is None and self.battery_v is None:
+            return
+        payload = {
+            "v": 1,
+            "ts": self._now_ts(),
+            "ch4_ppm": self.ch4_ppm if self.ch4_ppm is not None else 0.0,
+            "battery_pct": self.battery_pct if self.battery_pct is not None else 0.0,
+            "battery_v": self.battery_v if self.battery_v is not None else 0.0,
+        }
+        self.mqtt_client.publish(f"{self.base_topic}/telemetry/sensors", json.dumps(payload), qos=0)
+
+    def shutdown_mqtt(self):
+        if self.mqtt_connected:
+            offline_payload = json.dumps({"v": 1, "ts": self._now_ts(), "state": "offline"})
+            self.mqtt_client.publish(
+                f"{self.base_topic}/status", offline_payload, qos=1, retain=True
+            )
+        self.mqtt_client.loop_stop()
+        self.mqtt_client.disconnect()
 
 
 def main(args=None):
@@ -72,10 +452,10 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.mqtt_client.loop_stop()
+        node.shutdown_mqtt()
         node.destroy_node()
         rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

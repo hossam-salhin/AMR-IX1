@@ -56,3 +56,14 @@ tf_logs/
 # Local backup of Nav2 parameters
 src/amr_ix1_navigation/config/nav2_params.yaml.pre_stopped_goal_checker
 flows_cred.json
+
+# ROS 2 build & bag artifacts
+build/
+install/
+log/
+*.db3
+*.mcap
+
+# Node-RED runtime & credentials
+dashboard/node-red/node_modules/
+*flows_cred.json

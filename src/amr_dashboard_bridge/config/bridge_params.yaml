@@ -1,0 +1,21 @@
+amr_telemetry_bridge:
+  ros__parameters:
+    robot_id: "ix1"
+    mqtt_host: "localhost"
+    mqtt_port: 1883
+    mqtt_username: "bridge_user"
+    mqtt_password: "ix1_bridge_password"
+    map_frame: "map"
+    base_frame: "base_footprint"
+    odom_topic: "/diff_drive_controller/odom"
+    joint_states_topic: "/joint_states"
+    plan_topic: "/plan"
+    gas_topic: "/gas/ch4"
+    battery_topic: "/battery_state"
+    mission_status_topic: "/mission/status"
+    mission_waypoints_topic: "/mission/waypoints"
+    cam_joint_name: "cam_stand_joint"
+    waypoints_file: "inspection_waypoints_main_map.yaml"
+    pose_rate_hz: 10.0
+    joints_rate_hz: 10.0
+    sensors_rate_hz: 2.0

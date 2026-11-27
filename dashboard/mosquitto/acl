@@ -1,0 +1,6 @@
+user bridge_user
+topic readwrite amr_ix1/#
+
+user dashboard_user
+topic read amr_ix1/#
+topic write amr_ix1/+/cmd/#

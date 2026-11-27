@@ -1,0 +1,27 @@
+gas_sim_node:
+  ros__parameters:
+    map_frame: "map"
+    base_frame: "base_footprint"
+    gas_topic: "/gas/ch4"
+    publish_rate_hz: 2.0
+    baseline_ppm: 12.0
+    noise_std_ppm: 0.8
+    # Leak sources near actual inspection stations (valve_1 and pump_2)
+    leak_names: ["valve_1_flange", "pump_2_seal"]
+    leak_x: [18.64, 26.67]
+    leak_y: [28.06, 13.49]
+    leak_peak_ppm: [85.0, 42.0]
+    leak_sigma_m: [2.5, 2.0]
+
+battery_sim_node:
+  ros__parameters:
+    odom_topic: "/diff_drive_controller/odom"
+    battery_topic: "/battery_state"
+    publish_rate_hz: 2.0
+    full_voltage: 42.0
+    empty_voltage: 33.0
+    capacity_ah: 4.4
+    idle_current_a: 0.8
+    linear_current_gain: 4.5
+    angular_current_gain: 1.5
+    initial_percentage: 0.98

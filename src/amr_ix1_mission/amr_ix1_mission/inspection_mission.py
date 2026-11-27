@@ -6,6 +6,7 @@ import os
 import time
 import threading
 from datetime import datetime
+import json
 
 import cv2
 import rclpy
@@ -19,6 +20,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image, JointState
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from tf2_ros import Buffer, TransformListener
+from std_msgs.msg import String
 
 CAMERA_JOINT = 'cam_stand_joint'
 CAMERA_CONTROLLER_TOPIC = '/cam_stand_controller/joint_trajectory'
@@ -65,6 +67,14 @@ class InspectionMission(Node):
 
         self.camera_command_pub = self.create_publisher(
             JointTrajectory, CAMERA_CONTROLLER_TOPIC, 10
+        )
+
+        self.mission_status_pub = self.create_publisher(
+            String, '/mission/status', 10
+        )
+
+        self.mission_waypoints_pub = self.create_publisher(
+            String, '/mission/waypoints', 10
         )
 
         self.tf_buffer = Buffer()
@@ -274,6 +284,39 @@ class InspectionMission(Node):
         pose.pose.orientation.w = math.cos(yaw / 2.0)
 
         return pose
+    
+    def publish_mission_status(self, state, station, index, total):
+        progress = round((index / total) * 100.0, 1) if total > 0 else 0.0
+        if state == 'completed':
+            progress = 100.0
+        msg = String()
+        msg.data = json.dumps({
+            'state': state,
+            'station': station,
+            'index': index,
+            'total': total,
+            'progress': progress,
+        })
+        self.mission_status_pub.publish(msg)
+
+    def publish_mission_waypoints(self, stations_dict):
+        station_list = []
+        for idx, (name, cfg) in enumerate(stations_dict.items()):
+            station_list.append({
+                'index': idx,
+                'name': name,
+                'x': round(float(cfg.get('x', 0.0)), 3),
+                'y': round(float(cfg.get('y', 0.0)), 3),
+                'yaw': round(float(cfg.get('yaw', 0.0)), 3),
+                'camera_pitch': round(float(cfg.get('camera_pitch', 0.0)), 3),
+            })
+        msg = String()
+        msg.data = json.dumps({
+            'frame': 'map',
+            'total': len(station_list),
+            'stations': station_list,
+        })
+        self.mission_waypoints_pub.publish(msg)
 
 
 def resolve_waypoints_path(waypoints_file):
@@ -312,6 +355,8 @@ def main():
     executor_thread.start()
 
     stations = load_waypoints(mission.get_parameter('waypoints_file').value)
+
+    mission.publish_mission_waypoints(stations)
 
     # --- Initial pose -------------------------------------------------------------
     # BasicNavigator.waitUntilNav2Active() publishes its default initial pose (0, 0, 0)
@@ -408,7 +453,13 @@ def main():
             f'Starting inspection mission: {timestamp}'
         )
 
-        for station_name, station in stations.items():
+        station_names = list(stations.keys())
+        total_stations = len(station_names)
+        if total_stations > 0:
+            mission.publish_mission_status('idle', station_names[0], 0, total_stations)
+
+        for idx, (station_name, station) in enumerate(stations.items()):
+            mission.publish_mission_status('navigating', station_name, idx, total_stations)
             target_x = float(station['x'])
             target_y = float(station['y'])
             target_yaw = float(station['yaw'])
@@ -458,6 +509,8 @@ def main():
             mission.get_logger().info(
                 f'{station_name}: navigation succeeded'
             )
+
+            mission.publish_mission_status('inspecting', station_name, idx, total_stations)
 
             try:
                 mission.get_logger().info(
@@ -592,6 +645,9 @@ def main():
     mission.get_logger().info(
         f'Inspection mission finished. Results: {output_dir}'
     )
+
+    if total_stations > 0:
+        mission.publish_mission_status('completed', station_names[-1], total_stations - 1, total_stations)
 
     mission.destroy_node()
     rclpy.shutdown()
