@@ -18,4 +18,4 @@ amr_telemetry_bridge:
     waypoints_file: "inspection_waypoints_main_map.yaml"
     pose_rate_hz: 10.0
     joints_rate_hz: 10.0
-    sensors_rate_hz: 2.0
+    sensors_rate_hz: 5.0

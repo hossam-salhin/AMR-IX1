@@ -7,6 +7,7 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from std_msgs.msg import Float32
 import tf2_ros
+from tf2_msgs.msg import TFMessage
 
 
 class GasSimNode(Node):
@@ -47,6 +48,18 @@ class GasSimNode(Node):
 
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.cached_static_tfs = []
+        self.last_clock_ns = None
+
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+        static_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(TFMessage, "/tf_static", self._tf_static_cb, static_qos)
+        self.create_subscription(TFMessage, "/tf", self._tf_cb, 10)
         self.pub = self.create_publisher(Float32, gas_topic, 10)
 
         period = 1.0 / max(0.2, rate_hz)
@@ -54,6 +67,21 @@ class GasSimNode(Node):
         self.get_logger().info(
             f"GasSimNode started on {gas_topic} ({len(self.leaks)} leak sources loaded)"
         )
+
+    def _tf_static_cb(self, msg: TFMessage):
+        for tr in msg.transforms:
+            self.cached_static_tfs.append(tr)
+
+    def _tf_cb(self, msg: TFMessage):
+        if not msg.transforms:
+            return
+        stamp = msg.transforms[0].header.stamp
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if self.last_clock_ns is not None and stamp_ns < (self.last_clock_ns - 5_000_000_000):
+            self.tf_buffer.clear()
+            for tr in self.cached_static_tfs:
+                self.tf_buffer.set_transform_static(tr, "bag_loop_restore")
+        self.last_clock_ns = stamp_ns
 
     def _timer_cb(self):
         ppm = self.baseline

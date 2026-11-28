@@ -286,9 +286,12 @@ class InspectionMission(Node):
         return pose
     
     def publish_mission_status(self, state, station, index, total):
-        progress = round((index / total) * 100.0, 1) if total > 0 else 0.0
+        completed_count = index + (1 if state == 'inspecting' else 0)
+        progress = round((completed_count / total) * 100.0, 1) if total > 0 else 0.0
         if state == 'completed':
             progress = 100.0
+        elif state == 'failed':
+            progress = round((index / total) * 100.0, 1) if total > 0 else 0.0
         msg = String()
         msg.data = json.dumps({
             'state': state,
@@ -484,6 +487,7 @@ def main():
                 mission.get_logger().error(
                     f'{station_name}: navigation failed'
                 )
+                mission.publish_mission_status('failed', station_name, idx, total_stations)
 
                 writer.writerow([
                     station_name,

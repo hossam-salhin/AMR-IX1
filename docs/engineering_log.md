@@ -2534,3 +2534,34 @@ Building on the autonomous inspection mission and rosbag recording (`mission_bag
 - Render the `/map` `OccupancyGrid` (or `Main_AMR_IX1_map.pgm`) and `.STL` robot meshes inside the Three.js digital twin (Phase 2).
 - Implement threshold alert publishing (`events/alerts`) and dashboard-to-robot control commands (`cmd/#`) (Phase 3).
 - When bringing up real hardware (Raspberry Pi 5 + ESP32), launch with `use_sim_time:=false use_sim_sensors:=false` and publish real MQ-4 and battery readings to `/gas/ch4` and `/battery_state`.
+
+---
+
+## Session 23 — Dashboard UI Pages, Stale-Data Watchdog, Stream Optimization & Docker Stack (Dashboard Phase 2)
+**Context & Continuity:**  
+Building on the MQTT Contract v1 bridge, sensor simulators, and authenticated Mosquitto setup completed in Session 22, this session completes Phase 2 of the AMR-IX1 remote monitoring dashboard. All core ROS 2 navigation, mission execution, and hardware-agnostic interfaces remain backward-compatible while adding full offline bag replay stability, multi-page visualization, stream bandwidth optimization, and containerized deployment.
+
+### Changes
+- **`src/amr_dashboard_bridge` & `src/amr_ix1_mission`:**
+  - `launch/replay.launch.py`: Added single-command replay launch file orchestrating `amr_telemetry_bridge`, `gas_sim_node`, `battery_sim_node`, `web_video_server` (`640x480`, MJPEG, configurable quality), and `ros2 bag play --clock` with `loop:=true|false`.
+  - `telemetry_node.py` & `gas_sim_node.py`: Added TF settling guard (`1.5s`) to prevent transient `odom` jumps at startup, implemented automatic TF2 buffer reset and `/tf_static` restoration upon `ros2 bag play --loop` clock rollbacks (eliminating `TF_OLD_DATA` stalls), refined inferred mission progress settling (`0.25s` stop dwell before marking `inspecting`), and increased sensor publish rate to `5.0 Hz`.
+  - `inspection_mission.py`: Updated progress calculation to advance only upon confirmed station arrival/completion and emit `failed` state on navigation failure.
+- **`dashboard/node-red/flows.json`:**
+  - Configured three-page FlowFuse Dashboard 2.0 layout: **Overview** (`ONLINE`/`OFFLINE` badge, CH4 and battery gauges with thresholds, mission progress panel, interactive Three.js 3D digital twin with factory map texture, and RGB/Thermal camera feed toggle), **Map** (2D `Main_AMR_IX1_map` floorplan scaled via `resolution`/`origin` with live pose, waypoints, and trajectory trail), and an **Alerts** placeholder view for Phase 3.
+  - Added a 2.0-second stale-data watchdog (`Stale Watchdog (2s)` + Vue 3 `ui-template` handler) that greys out dashboard cards whenever telemetry stops arriving.
+- **`dashboard/` & `docs/`:**
+  - `dashboard/docker-compose.yml` & `dashboard/node-red/settings.js`: Containerized Mosquitto and Node-RED with mounted configs/flows and environment-driven `adminAuth` credentials kept out of git via `.env` and `.gitignore`.
+  - `dashboard/README.md`: Documented one-command startup instructions and MJPEG vs. raw `rgb8` video bandwidth analysis (>98% reduction).
+
+### Build and Runtime Verification
+- Rebuilt `amr_dashboard_bridge` and `amr_ix1_mission` with `colcon build --symlink-install`.
+- Verified looped bag playback (`replay.launch.py loop:=true`) across multiple cycles without `TF_OLD_DATA` freeze, confirmed 2-second stale grey-out on stream interruption, verified `adminAuth` login protection on `:1880`, and validated LAN multi-client streaming.
+
+### Limitations
+- The Three.js digital twin still uses procedural primitive robot geometry rather than `.STL` meshes from `amr_ix1_description` (deferred until final mechanical CAD updates and Phase 4 twin upgrade).
+- Alert event publishing (`events/alerts`) and bidirectional robot control commands (`cmd/#`) remain reserved for Phase 3.
+
+### Remaining Work (Dashboard Phase 3 & Hardware Bringup)
+- Implement threshold alert generation (`events/alerts`) and populate the **Alerts** dashboard page (Phase 3).
+- Implement dashboard-to-robot control commands (`cmd/#`) for mission start/pause/abort and emergency stop (Phase 3).
+- Transition to physical hardware (Raspberry Pi 5 + ESP32 + RPLIDAR C1) using `use_sim_time:=false use_sim_sensors:=false`.

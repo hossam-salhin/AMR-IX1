@@ -3,7 +3,7 @@ gas_sim_node:
     map_frame: "map"
     base_frame: "base_footprint"
     gas_topic: "/gas/ch4"
-    publish_rate_hz: 2.0
+    publish_rate_hz: 5.0
     baseline_ppm: 12.0
     noise_std_ppm: 0.8
     # Leak sources near actual inspection stations (valve_1 and pump_2)

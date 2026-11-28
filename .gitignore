@@ -67,3 +67,7 @@ log/
 # Node-RED runtime & credentials
 dashboard/node-red/node_modules/
 *flows_cred.json
+dashboard/.env
+.env
+dashboard/mosquitto/passwd
+dashboard/docs/

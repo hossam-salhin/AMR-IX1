@@ -1,0 +1,29 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: amr_ix1_mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/amr_ix1.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl:/etc/mosquitto/acl:ro
+      - ./mosquitto/passwd:/etc/mosquitto/passwd:ro
+
+  node-red:
+    image: nodered/node-red:latest
+    container_name: amr_ix1_nodered
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    env_file:
+      - .env
+    ports:
+      - "1880:1880"
+    volumes:
+      - ./node-red/settings.js:/data/settings.js:ro
+      - nodered_data:/data
+
+volumes:
+  nodered_data:

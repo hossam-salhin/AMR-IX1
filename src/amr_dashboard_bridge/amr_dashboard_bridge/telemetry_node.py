@@ -14,6 +14,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import BatteryState, JointState
 from std_msgs.msg import Float32, String
 import tf2_ros
+from tf2_msgs.msg import TFMessage
 import yaml
 
 
@@ -94,6 +95,7 @@ class AMRTelemetryBridge(Node):
         self.pose_y = 0.0
         self.pose_yaw = 0.0
         self.has_pose = False
+        self.last_tf_wall_time = 0.0
 
         self.odom_x = 0.0
         self.odom_y = 0.0
@@ -114,10 +116,21 @@ class AMRTelemetryBridge(Node):
         self.external_mission_active = False
         self.last_mission_sig: Optional[tuple] = None
         self.inferred_station_idx = 0
+        self.stopped_since_wall: Optional[float] = None
 
-        # TF2
+        # TF2 + static TF cache for clean bag loop rollover
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.cached_static_tfs: List[Any] = []
+        self.last_odom_stamp_ns: Optional[int] = None
+
+        static_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(TFMessage, "/tf_static", self._tf_static_cb, static_qos)
 
         # MQTT setup — non-blocking connect_async survives broker down at startup
         self.mqtt_connected = False
@@ -225,7 +238,7 @@ class AMRTelemetryBridge(Node):
             self.get_logger().error(f"MQTT connection rejected (code={reason_code})")
             return
         self.mqtt_connected = True
-        self.last_mission_sig = None  # Force re-publish of retained mission state on reconnect
+        self.last_mission_sig = None
         status_payload = json.dumps({"v": 1, "ts": self._now_ts(), "state": "online"})
         client.publish(f"{self.base_topic}/status", status_payload, qos=1, retain=True)
         self._publish_waypoints(client)
@@ -250,7 +263,6 @@ class AMRTelemetryBridge(Node):
     def _battery_cb(self, msg: BatteryState):
         self.battery_v = round(float(msg.voltage), 2)
         pct = float(msg.percentage)
-        # Handle both 0.0..1.0 (ROS standard) and 0..100 drivers
         self.battery_pct = round(pct * 100.0 if pct <= 1.0 else pct, 1)
 
     def _mission_waypoints_cb(self, msg: String):
@@ -285,11 +297,19 @@ class AMRTelemetryBridge(Node):
         target = self.stations[self.inferred_station_idx]
         dist = math.hypot(self.pose_x - target["x"], self.pose_y - target["y"])
 
-        if dist < 0.65:
+        is_stopped = abs(self.vx) < 0.015 and abs(self.wz) < 0.02
+        now_wall = time.monotonic()
+        if is_stopped:
+            if self.stopped_since_wall is None:
+                self.stopped_since_wall = now_wall
+        else:
+            self.stopped_since_wall = None
+
+        settled_sec = (now_wall - self.stopped_since_wall) if self.stopped_since_wall is not None else 0.0
+
+        if dist < 0.45 and settled_sec >= 0.25:
             state = "inspecting"
-            if self.inferred_station_idx < total - 1 and abs(self.vx) > 0.05:
-                self.inferred_station_idx += 1
-        elif abs(self.vx) > 0.02 or abs(self.wz) > 0.05:
+        elif not is_stopped:
             state = "navigating"
         else:
             state = "idle"
@@ -304,7 +324,21 @@ class AMRTelemetryBridge(Node):
             progress=progress,
         )
 
+    def _tf_static_cb(self, msg: TFMessage):
+        for tr in msg.transforms:
+            self.cached_static_tfs.append(tr)
+
     def _odom_cb(self, msg: Odometry):
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        if self.last_odom_stamp_ns is not None and stamp_ns < (self.last_odom_stamp_ns - 5_000_000_000):
+            self.get_logger().info("Bag loop restarted: resetting TF2 buffer & restoring /tf_static")
+            self.tf_buffer.clear()
+            for tr in self.cached_static_tfs:
+                self.tf_buffer.set_transform_static(tr, "bag_loop_restore")
+            self.last_tf_wall_time = 0.0
+            self.last_plan_sig = None
+            self.inferred_station_idx = 0
+        self.last_odom_stamp_ns = stamp_ns
         self.odom_x = msg.pose.pose.position.x
         self.odom_y = msg.pose.pose.position.y
         self.odom_yaw = quaternion_to_yaw(msg.pose.pose.orientation)
@@ -354,6 +388,7 @@ class AMRTelemetryBridge(Node):
                 ),
             )
             self.inferred_station_idx = best_idx
+            self.stopped_since_wall = None
 
         sig = (len(sampled), sampled[0]["x"], sampled[0]["y"], sampled[-1]["x"], sampled[-1]["y"])
         if sig == self.last_plan_sig:
@@ -389,7 +424,10 @@ class AMRTelemetryBridge(Node):
             yaw = quaternion_to_yaw(tf.transform.rotation)
             frame = self.map_frame
             source = "tf"
+            self.last_tf_wall_time = time.monotonic()
         except Exception:
+            if self.last_tf_wall_time > 0.0 and (time.monotonic() - self.last_tf_wall_time) < 1.5:
+                return
             if not self.has_odom:
                 return
 
