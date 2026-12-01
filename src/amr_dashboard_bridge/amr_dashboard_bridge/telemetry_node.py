@@ -12,7 +12,7 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import BatteryState, JointState
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Bool, Float32, String
 import tf2_ros
 from tf2_msgs.msg import TFMessage
 import yaml
@@ -57,6 +57,9 @@ class AMRTelemetryBridge(Node):
         self.declare_parameter("battery_topic", "/battery_state")
         self.declare_parameter("mission_status_topic", "/mission/status")
         self.declare_parameter("mission_waypoints_topic", "/mission/waypoints")
+        self.declare_parameter("alerts_topic", "/events/alerts")
+        self.declare_parameter("cmd_raw_topic", "/dashboard/cmd_raw")
+        self.declare_parameter("bridge_status_topic", "/bridge/mqtt_connected")
         self.declare_parameter("cam_joint_name", "cam_stand_joint")
         self.declare_parameter("waypoints_file", "inspection_waypoints_main_map.yaml")
         self.declare_parameter("pose_rate_hz", 10.0)
@@ -78,6 +81,9 @@ class AMRTelemetryBridge(Node):
         battery_topic = str(self.get_parameter("battery_topic").value)
         mission_status_topic = str(self.get_parameter("mission_status_topic").value)
         mission_waypoints_topic = str(self.get_parameter("mission_waypoints_topic").value)
+        alerts_topic = str(self.get_parameter("alerts_topic").value)
+        cmd_raw_topic = str(self.get_parameter("cmd_raw_topic").value)
+        bridge_status_topic = str(self.get_parameter("bridge_status_topic").value)
         self.cam_joint_name = str(self.get_parameter("cam_joint_name").value)
         waypoints_file = str(self.get_parameter("waypoints_file").value)
 
@@ -132,8 +138,14 @@ class AMRTelemetryBridge(Node):
         )
         self.create_subscription(TFMessage, "/tf_static", self._tf_static_cb, static_qos)
 
+        # Bridge health & command publishers
+        self.bridge_status_pub = self.create_publisher(Bool, bridge_status_topic, 10)
+        self.cmd_raw_pub = self.create_publisher(String, cmd_raw_topic, 10)
+
         # MQTT setup — non-blocking connect_async survives broker down at startup
         self.mqtt_connected = False
+        self._publish_bridge_status(False)
+
         self.mqtt_client = make_mqtt_client(f"amr_ix1_bridge_{self.robot_id}")
         if mqtt_user:
             self.mqtt_client.username_pw_set(mqtt_user, mqtt_pass)
@@ -144,6 +156,7 @@ class AMRTelemetryBridge(Node):
         )
         self.mqtt_client.on_connect = self._on_mqtt_connect
         self.mqtt_client.on_disconnect = self._on_mqtt_disconnect
+        self.mqtt_client.on_message = self._on_mqtt_message
         self.mqtt_client.reconnect_delay_set(min_delay=1, max_delay=10)
         self.mqtt_client.connect_async(self.mqtt_host, self.mqtt_port, 60)
         self.mqtt_client.loop_start()
@@ -162,6 +175,7 @@ class AMRTelemetryBridge(Node):
         self.create_subscription(BatteryState, battery_topic, self._battery_cb, qos)
         self.create_subscription(String, mission_status_topic, self._mission_status_cb, qos)
         self.create_subscription(String, mission_waypoints_topic, self._mission_waypoints_cb, qos)
+        self.create_subscription(String, alerts_topic, self._alerts_cb, qos)
 
         self.create_timer(1.0 / max(0.5, pose_rate), self._publish_pose)
         self.create_timer(1.0 / max(0.5, joints_rate), self._publish_joints)
@@ -174,6 +188,15 @@ class AMRTelemetryBridge(Node):
 
     def _now_ts(self) -> float:
         return round(time.time(), 3)
+
+    def _publish_bridge_status(self, connected: bool):
+        st_msg = Bool()
+        st_msg.data = connected
+        if rclpy.ok():
+            try:
+                self.bridge_status_pub.publish(st_msg)
+            except Exception:
+                pass
 
     def _load_stations(self, waypoints_file: str) -> List[Dict[str, Any]]:
         try:
@@ -250,12 +273,42 @@ class AMRTelemetryBridge(Node):
                 total=len(self.stations),
                 progress=0.0,
             )
-        self.get_logger().info(f"Connected to MQTT broker at {self.mqtt_host}:{self.mqtt_port}")
+        client.subscribe(f"{self.base_topic}/cmd/#", qos=1)
+        self._publish_bridge_status(True)
+        self.get_logger().info(
+            f"Connected to MQTT broker at {self.mqtt_host}:{self.mqtt_port}; subscribed to {self.base_topic}/cmd/#"
+        )
 
     def _on_mqtt_disconnect(self, client, userdata, disconnect_flags, reason_code=None, properties=None):
         if self.mqtt_connected:
             self.get_logger().warning("Disconnected from MQTT broker; auto-reconnecting...")
         self.mqtt_connected = False
+        self._publish_bridge_status(False)
+
+    def _alerts_cb(self, msg: String):
+        if not self.mqtt_connected:
+            return
+        self.mqtt_client.publish(
+            f"{self.base_topic}/events/alerts", msg.data, qos=1, retain=False
+        )
+
+    def _on_mqtt_message(self, client, userdata, mqtt_msg):
+        topic = mqtt_msg.topic
+        prefix = f"{self.base_topic}/"
+        if not topic.startswith(prefix):
+            return
+        subtopic = topic[len(prefix):]
+        if not subtopic.startswith("cmd/"):
+            return
+        try:
+            raw_text = mqtt_msg.payload.decode("utf-8")
+            parsed = json.loads(raw_text)
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid JSON on {topic}: {exc}")
+            return
+        out = String()
+        out.data = json.dumps({"subtopic": subtopic, "payload": parsed})
+        self.cmd_raw_pub.publish(out)
 
     def _gas_cb(self, msg: Float32):
         self.ch4_ppm = round(float(msg.data), 2)
@@ -473,6 +526,7 @@ class AMRTelemetryBridge(Node):
         self.mqtt_client.publish(f"{self.base_topic}/telemetry/sensors", json.dumps(payload), qos=0)
 
     def shutdown_mqtt(self):
+        self._publish_bridge_status(False)
         if self.mqtt_connected:
             offline_payload = json.dumps({"v": 1, "ts": self._now_ts(), "state": "offline"})
             self.mqtt_client.publish(
@@ -492,7 +546,8 @@ def main(args=None):
     finally:
         node.shutdown_mqtt()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

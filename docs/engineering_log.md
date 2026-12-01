@@ -2565,3 +2565,21 @@ Building on the MQTT Contract v1 bridge, sensor simulators, and authenticated Mo
 - Implement threshold alert generation (`events/alerts`) and populate the **Alerts** dashboard page (Phase 3).
 - Implement dashboard-to-robot control commands (`cmd/#`) for mission start/pause/abort and emergency stop (Phase 3).
 - Transition to physical hardware (Raspberry Pi 5 + ESP32 + RPLIDAR C1) using `use_sim_time:=false use_sim_sensors:=false`.
+
+---
+
+## Session 24 — Alert Engine, Command Channel, Mission Daemon, Two-Stage Reverse Dock & Latching E-Stop (Dashboard Phase 3)
+**Context & Continuity:**  
+Building on the Phase 2 telemetry bridge, replay pipeline, and containerized FlowFuse Dashboard 2.0 stack completed in Session 23, this session completes Phase 3 of the AMR-IX1 remote supervisory control system. The system transitions from passive monitoring to closed-loop command execution, multi-rule anomaly alerting, continuous autonomous patrol lifecycle management, and deterministic safety gating.
+
+### Changes
+- **`src/amr_dashboard_bridge`:**
+  - `alert_node.py`: Implemented multi-rule alert engine monitoring $\text{CH}_4$ concentration (tiered `warning`/`critical` with hysteresis and debounce), battery level (`<=25%` warning, `<=15%` critical), per-station thermal hotspots from `/thermal/image` with timestamped evidence image capture, AMCL covariance degradation (`localization_lost`), and bridge connectivity loss. Publishes QoS 1 alert events to `/events/alerts` and processes operator acknowledgments from `/alerts/ack`.
+  - `command_node.py`: Added command validation and routing node translating MQTT `cmd/mission` directives (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) to `/mission/cmd` and dispatching interactive map `Click-to-Goal` poses with heading (`yaw`) to Nav2 `/navigate_to_pose` under busy-state interlocks.
+  - `estop_gate_node.py`: Implemented latching velocity safety gate (`/cmd_vel` $\rightarrow$ `/cmd_vel_safe`) locking immediately on `cmd/estop` `trigger`, publishing zero `Twist` at `20 Hz` until explicit `reset`, and ensuring clean `rclpy` shutdown handling.
+  - `telemetry_node.py`, `battery_sim_node.py`, `gas_sim_node.py`, `launch/bridge.launch.py`, `launch/replay.launch.py`, `setup.py`: Integrated command/alert/estop topic relays, QoS 1 command forwarding, and unified node launch orchestration.
+- **`src/amr_ix1_mission`:**
+  - `inspection_mission.py`: Refactored mission runner into an always-on state machine daemon (`daemon_mode`, `auto_start`, `patrol_interval_sec`, `auto_dock_on_complete`) supporting `idle`, `navigating`, `inspecting`, `paused`, `docking`, and `docked` states without terminating between patrols. Added **Two-Stage Reverse Docking** (open-space pre-dock alignment at `dock_approach_dist` followed by straight linear reverse entry via `/cmd_vel`).
+- **`dashboard/` & `docs/`:**
+  - `dashboard/node-red/flows.json` & `dashboard/docker-compose.yml`: Added Alert Center view with severity color coding, warning banner, audio alert, `sessionStorage` state persistence, QoS 1 `Acknowledge` button, Mission Control buttons, latching `E-STOP`/`Reset` controls, and single-dispatch Map `Click-to-Goal` with heading drag. Stabilized Docker networking (`dashboard_default` network alias).
+  - `docs/safety_estop.md` & `docs/phase3_handoff.md`: Documented simulation latching gate behavior, mandatory physical hardware E-stop requirements (NC mushroom cutoff + ESP32 hardware watchdog timer independent of WiFi/MQTT), and Phase 3 verification handoff report.

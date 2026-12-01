@@ -12,7 +12,7 @@ setup(
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
-        (os.path.join("share", package_name, "config"), glob("config/*.yaml")),
+        (os.path.join("share", package_name, "config"), glob("config/*.yaml")), 
     ],
     install_requires=["setuptools", "paho-mqtt", "PyYAML"],
     zip_safe=True,
@@ -26,6 +26,9 @@ setup(
             "telemetry_node = amr_dashboard_bridge.telemetry_node:main",
             "gas_sim_node = amr_dashboard_bridge.gas_sim_node:main",
             "battery_sim_node = amr_dashboard_bridge.battery_sim_node:main",
+            "estop_gate_node = amr_dashboard_bridge.estop_gate_node:main",
+            "alert_node = amr_dashboard_bridge.alert_node:main",
+            "command_node = amr_dashboard_bridge.command_node:main",
         ],
     },
 )

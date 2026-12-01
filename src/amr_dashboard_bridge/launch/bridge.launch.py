@@ -22,9 +22,15 @@ def generate_launch_description():
         default_value="true",
         description="Launch gas_sim_node and battery_sim_node (false when using real ESP32 hardware)",
     )
+    use_thermal_arg = DeclareLaunchArgument(
+        "use_thermal",
+        default_value="true",
+        description="Enable thermal hotspot alert rule (true in Gazebo sim, false on RGB-only mock/real)",
+    )
 
     use_sim_time = LaunchConfiguration("use_sim_time")
     use_sim_sensors = LaunchConfiguration("use_sim_sensors")
+    use_thermal = LaunchConfiguration("use_thermal")
 
     telemetry_node = Node(
         package="amr_dashboard_bridge",
@@ -52,12 +58,40 @@ def generate_launch_description():
         parameters=[sim_params, {"use_sim_time": use_sim_time}],
     )
 
+    estop_gate_node = Node(
+        package="amr_dashboard_bridge",
+        executable="estop_gate_node",
+        name="amr_estop_gate",
+        output="screen",
+        parameters=[{"use_sim_time": False}],
+    )
+
+    alert_node = Node(
+        package="amr_dashboard_bridge",
+        executable="alert_node",
+        name="amr_alert_node",
+        output="screen",
+        parameters=[{"use_sim_time": use_sim_time, "use_thermal": use_thermal}],
+    )
+
+    command_node = Node(
+        package="amr_dashboard_bridge",
+        executable="command_node",
+        name="amr_command_node",
+        output="screen",
+        parameters=[{"use_sim_time": False}],
+    )
+
     return LaunchDescription(
         [
             use_sim_time_arg,
             use_sim_sensors_arg,
+            use_thermal_arg,
             telemetry_node,
             gas_sim_node,
             battery_sim_node,
+            estop_gate_node,
+            alert_node,
+            command_node,
         ]
     )

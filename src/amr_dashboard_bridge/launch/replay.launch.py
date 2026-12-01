@@ -20,7 +20,7 @@ def generate_launch_description():
     )
     loop_bag_arg = DeclareLaunchArgument(
         "loop",
-        default_value="false",
+        default_value="true",
         description="Loop rosbag playback when bag_path is provided",
     )
     use_sim_sensors_arg = DeclareLaunchArgument(
@@ -44,6 +44,7 @@ def generate_launch_description():
         launch_arguments={
             "use_sim_time": "true",
             "use_sim_sensors": use_sim_sensors,
+            "use_thermal": "false",
         }.items(),
     )
 

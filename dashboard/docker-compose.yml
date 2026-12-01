@@ -10,6 +10,8 @@ services:
       - ./mosquitto/amr_ix1.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/acl:/etc/mosquitto/acl:ro
       - ./mosquitto/passwd:/etc/mosquitto/passwd:ro
+    networks:
+      - default
 
   node-red:
     image: nodered/node-red:latest
