@@ -1,7 +1,7 @@
 module.exports = {
     flowFile: 'flows.json',
     uiPort: process.env.PORT || 1880,
-    httpStatic: '/data/',
+    httpStatic: '/data/public/',
     adminAuth: {
         type: "credentials",
         users: [{

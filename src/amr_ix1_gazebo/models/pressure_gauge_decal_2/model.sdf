@@ -1,0 +1,27 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <model name="pressure_gauge_decal_2">
+    <static>true</static>
+    <link name="decal_link">
+      <visual name="decal_visual">
+        <geometry>
+          <box>
+            <size>0.004 0.3 0.35</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>materials/textures/gauge_2.png</albedo_map>
+              <alpha_threshold>0.5</alpha_threshold>
+              <roughness>0.45</roughness>
+              <metalness>0.05</metalness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

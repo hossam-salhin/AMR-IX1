@@ -61,7 +61,7 @@ class AMRTelemetryBridge(Node):
         self.declare_parameter("cmd_raw_topic", "/dashboard/cmd_raw")
         self.declare_parameter("bridge_status_topic", "/bridge/mqtt_connected")
         self.declare_parameter("cam_joint_name", "cam_stand_joint")
-        self.declare_parameter("waypoints_file", "inspection_waypoints_main_map.yaml")
+        self.declare_parameter("waypoints_file", "inspection_waypoints_cell_centers.yaml")
         self.declare_parameter("pose_rate_hz", 10.0)
         self.declare_parameter("joints_rate_hz", 10.0)
         self.declare_parameter("sensors_rate_hz", 2.0)
@@ -111,6 +111,12 @@ class AMRTelemetryBridge(Node):
         self.has_odom = False
 
         self.cam_pitch = 0.0
+        self.arm_joints: Dict[str, float] = {
+            "shoulder": 0.0,
+            "elbow": 0.0,
+            "wrist": 0.0,
+            "cam_box_angle": 0.0,
+        }
         self.wheels: Dict[str, Dict[str, float]] = {}
         self.has_joints = False
 
@@ -206,6 +212,18 @@ class AMRTelemetryBridge(Node):
             raw_stations = data.get("stations", {})
             stations = []
             for idx, (name, cfg) in enumerate(raw_stations.items()):
+                arm_blk = cfg.get("arm") if isinstance(cfg.get("arm"), dict) else {}
+                shoulder = float(arm_blk.get("shoulder", cfg.get("shoulder_joint", 0.0)))
+                elbow = float(arm_blk.get("elbow", cfg.get("elbow_joint", 0.0)))
+                wrist = float(arm_blk.get("wrist", cfg.get("cam_stand_joint", 0.0)))
+                cam_box_angle = float(cfg.get("cam_box_angle", cfg.get("cam_box_joint", 0.0)))
+                dwell = float(cfg.get("dwell", 2.0))
+                if "camera_pitch" in cfg:
+                    cam_pitch = float(cfg["camera_pitch"])
+                elif arm_blk or "cam_stand_joint" in cfg:
+                    cam_pitch = wrist - 1.047
+                else:
+                    cam_pitch = 0.0
                 stations.append(
                     {
                         "index": idx,
@@ -213,7 +231,14 @@ class AMRTelemetryBridge(Node):
                         "x": round(float(cfg.get("x", 0.0)), 3),
                         "y": round(float(cfg.get("y", 0.0)), 3),
                         "yaw": round(float(cfg.get("yaw", 0.0)), 3),
-                        "camera_pitch": round(float(cfg.get("camera_pitch", 0.0)), 3),
+                        "arm": {
+                            "shoulder": round(shoulder, 4),
+                            "elbow": round(elbow, 4),
+                            "wrist": round(wrist, 4),
+                        },
+                        "cam_box_angle": round(cam_box_angle, 4),
+                        "dwell": round(dwell, 2),
+                        "camera_pitch": round(cam_pitch, 3),
                     }
                 )
             return stations
@@ -232,12 +257,28 @@ class AMRTelemetryBridge(Node):
         }
         target.publish(f"{self.base_topic}/mission/waypoints", json.dumps(payload), qos=1, retain=True)
 
+    def _infer_arm_state(self) -> str:
+        if not self.has_joints:
+            return "unknown"
+        if all(abs(val) <= 0.02 for val in self.arm_joints.values()):
+            return "stowed"
+        return "deployed"
+
     def _publish_mission_status(
-        self, state: str, station: str, index: int, total: int, progress: float
+        self,
+        state: str,
+        station: str,
+        index: int,
+        total: int,
+        progress: float,
+        arm_state: Optional[str] = None,
+        phase: Optional[str] = None,
     ):
         if not self.mqtt_connected:
             return
-        sig = (state, station, index, total, round(progress, 1))
+        resolved_arm_state = arm_state or self._infer_arm_state()
+        resolved_phase = phase or state.upper()
+        sig = (state, resolved_phase, resolved_arm_state, station, index, total, round(progress, 1))
         if sig == self.last_mission_sig:
             return
         self.last_mission_sig = sig
@@ -246,6 +287,8 @@ class AMRTelemetryBridge(Node):
             "v": 1,
             "ts": self._now_ts(),
             "state": state,
+            "phase": resolved_phase,
+            "arm_state": resolved_arm_state,
             "station": station,
             "index": index,
             "total": total,
@@ -338,10 +381,35 @@ class AMRTelemetryBridge(Node):
                 index=int(data.get("index", 0)),
                 total=int(data.get("total", len(self.stations))),
                 progress=float(data.get("progress", 0.0)),
+                arm_state=str(data.get("arm_state", "")) or None,
+                phase=str(data.get("phase", "")) or None,
             )
         except Exception as exc:
             self.get_logger().warning(f"Invalid /mission/status JSON: {exc}")
 
+    def _joints_cb(self, msg: JointState):
+        if not hasattr(self, "arm_joints"):
+            self.arm_joints = {"shoulder": 0.0, "elbow": 0.0, "wrist": 0.0, "cam_box_angle": 0.0}
+        arm_map = {
+            "shoulder_joint": "shoulder",
+            "elbow_joint": "elbow",
+            "cam_stand_joint": "wrist",
+            "wrist_joint": "wrist",
+            "cam_box_joint": "cam_box_angle",
+            "cam_box_angle": "cam_box_angle",
+        }
+        wheels: Dict[str, Dict[str, float]] = {}
+        for idx, name in enumerate(msg.name):
+            pos = msg.position[idx] if idx < len(msg.position) else 0.0
+            vel = msg.velocity[idx] if idx < len(msg.velocity) else 0.0
+            if name == self.cam_joint_name:
+                self.cam_pitch = round(pos, 4)
+            if name in arm_map:
+                self.arm_joints[arm_map[name]] = round(pos, 4)
+            else:
+                wheels[name] = {"pos": round(pos, 4), "vel": round(vel, 4)}
+        self.wheels = wheels
+        self.has_joints = True
     def _update_inferred_mission(self):
         if self.external_mission_active or not self.stations or not self.has_pose:
             return
@@ -398,18 +466,6 @@ class AMRTelemetryBridge(Node):
         self.vx = msg.twist.twist.linear.x
         self.wz = msg.twist.twist.angular.z
         self.has_odom = True
-
-    def _joints_cb(self, msg: JointState):
-        wheels: Dict[str, Dict[str, float]] = {}
-        for idx, name in enumerate(msg.name):
-            pos = msg.position[idx] if idx < len(msg.position) else 0.0
-            vel = msg.velocity[idx] if idx < len(msg.velocity) else 0.0
-            if name == self.cam_joint_name or "cam" in name.lower():
-                self.cam_pitch = round(pos, 4)
-            else:
-                wheels[name] = {"pos": round(pos, 4), "vel": round(vel, 4)}
-        self.wheels = wheels
-        self.has_joints = True
 
     def _plan_cb(self, msg: Path):
         if not msg.poses:
@@ -503,14 +559,19 @@ class AMRTelemetryBridge(Node):
     def _publish_joints(self):
         if not self.mqtt_connected or not self.has_joints:
             return
+        arm = getattr(self, "arm_joints", {"shoulder": 0.0, "elbow": 0.0, "wrist": 0.0, "cam_box_angle": 0.0})
         payload = {
             "v": 1,
             "ts": self._now_ts(),
+            "arm": arm,
+            "shoulder": arm["shoulder"],
+            "elbow": arm["elbow"],
+            "wrist": arm["wrist"],
+            "cam_box_angle": arm["cam_box_angle"],
             "cam_stand": {"pitch": self.cam_pitch},
             "wheels": self.wheels,
         }
         self.mqtt_client.publish(f"{self.base_topic}/telemetry/joints", json.dumps(payload), qos=0)
-
     def _publish_sensors(self):
         if not self.mqtt_connected:
             return

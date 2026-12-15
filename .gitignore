@@ -71,3 +71,11 @@ dashboard/.env
 .env
 dashboard/mosquitto/passwd
 dashboard/docs/
+
+# Local backup/temp files
+*.bak
+*.bak_*
+*.backup*
+*.before_*
+*.pre_*
+*.orig

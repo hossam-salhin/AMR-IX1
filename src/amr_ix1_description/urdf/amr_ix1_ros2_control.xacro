@@ -1,6 +1,5 @@
 <?xml version="1.0"?>
-<!-- ros2_control description. hardware = sim (Ignition) | mock (loop-back) | real (ESP32 bridge).
-     Joint names/interfaces are the contract with controllers.yaml; keep them when the design changes. -->
+<!-- ros2_control description. hardware = sim (Ignition) | mock (loop-back) | real (ESP32 bridge). -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:macro name="amr_ix1_ros2_control" params="hardware">
     <ros2_control name="amr_ix1_system" type="system">
@@ -10,12 +9,10 @@
           <plugin>ign_ros2_control/IgnitionSystem</plugin>
         </xacro:if>
         <xacro:if value="${hardware == 'mock'}">
-          <!-- Loop-back hardware for testing the whole ros2_control/Nav2 chain without a robot -->
           <plugin>mock_components/GenericSystem</plugin>
           <param name="calculate_dynamics">true</param>
         </xacro:if>
         <xacro:if value="${hardware == 'real'}">
-          <!-- PLACEHOLDERS: plugin class and params are decided when amr_ix1_hardware is written -->
           <plugin>amr_ix1_hardware/AmrIx1Hardware</plugin>
           <param name="serial_port">/dev/ttyUSB0</param>
           <param name="baud_rate">115200</param>
@@ -63,14 +60,48 @@
         <state_interface name="velocity"/>
       </joint>
 
+      <!-- 4-DOF Inspection Arm & Camera Box — position controlled with 0.05 rad soft margin -->
+      <joint name="shoulder_joint">
+        <command_interface name="position">
+          <param name="min">-1.590000</param>
+          <param name="max">0.000000</param>
+        </command_interface>
+        <state_interface name="position">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+        <state_interface name="velocity"/>
+      </joint>
 
-      <!-- Camera Stand — position controlled -->
+      <joint name="elbow_joint">
+        <command_interface name="position">
+          <param name="min">-0.057500</param>
+          <param name="max">2.904000</param>
+        </command_interface>
+        <state_interface name="position">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+        <state_interface name="velocity"/>
+      </joint>
+
       <joint name="cam_stand_joint">
         <command_interface name="position">
-          <param name="min">-0.7854</param>
-          <param name="max">0.2</param>
+          <param name="min">-0.473800</param>
+          <param name="max">1.154000</param>
         </command_interface>
-        <state_interface name="position"/>
+        <state_interface name="position">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+        <state_interface name="velocity"/>
+      </joint>
+
+      <joint name="cam_box_joint">
+        <command_interface name="position">
+          <param name="min">-1.600000</param>
+          <param name="max">1.440000</param>
+        </command_interface>
+        <state_interface name="position">
+          <param name="initial_value">0.0</param>
+        </state_interface>
         <state_interface name="velocity"/>
       </joint>
 

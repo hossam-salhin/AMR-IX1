@@ -2583,3 +2583,28 @@ Building on the Phase 2 telemetry bridge, replay pipeline, and containerized Flo
 - **`dashboard/` & `docs/`:**
   - `dashboard/node-red/flows.json` & `dashboard/docker-compose.yml`: Added Alert Center view with severity color coding, warning banner, audio alert, `sessionStorage` state persistence, QoS 1 `Acknowledge` button, Mission Control buttons, latching `E-STOP`/`Reset` controls, and single-dispatch Map `Click-to-Goal` with heading drag. Stabilized Docker networking (`dashboard_default` network alias).
   - `docs/safety_estop.md` & `docs/phase3_handoff.md`: Documented simulation latching gate behavior, mandatory physical hardware E-stop requirements (NC mushroom cutoff + ESP32 hardware watchdog timer independent of WiFi/MQTT), and Phase 3 verification handoff report.
+
+
+## Session 25 — Robot Revision: 4-DOF Articulated Camera Arm, LiDAR Masking, Schema v2 Waypoints, Patrol/Stow State Machine & 3D STL Digital Twin (Phase R)
+**Context & Continuity:**  
+Following the completion of the Phase 3 dashboard supervisory control and alert pipeline in Session 24, this session executes **Phase R (Robot Revision)** on branch `robot-rev` (with safety tag `pre-robot-rev`). The robot CAD revision replaces the legacy single-axis camera stand with an updated chassis, 4 new skid-steer wheels, and a 4-DOF articulated inspection arm (`shoulder_joint`, `elbow_joint`, `cam_stand_joint`, `cam_box_joint`) whose `0.0 rad` home configuration folds completely beneath the LiDAR scan plane.
+
+### Changes
+- **`src/amr_ix1_description`:**
+  - `urdf/amr_ix1_dimensions.xacro`: Centralized all chassis, wheel (`wheel_radius`, `wheel_separation`), LiDAR, IMU, and arm mounting dimensions into a single parametric source of truth.
+  - `urdf/amr_ix1_base.xacro`, `urdf/amr_ix1_gazebo.xacro`, `urdf/amr_ix1_ros2_control.xacro`: Replaced legacy meshes and links with `FLW_Link`, `FRW_Link`, `RLW_Link`, `RRW_Link`, updated `base_link.STL` and `imu_Link.STL`, added `lidar_Link.STL`, and built the 4-DOF kinematic arm chain (`arm_base_Link` $\rightarrow$ `shoulder_Link` $\rightarrow$ `elbow_Link` $\rightarrow$ `wrist_Link` $\rightarrow$ `cam_box_Link` $\rightarrow$ `cam_Link`). Configured `ros2_control` initial positions to `0.0 rad` (stowed below LiDAR scan plane) and gated the Gazebo thermal sensor under `use_thermal`.
+- **`src/amr_ix1_gazebo` & `src/amr_ix1_bringup`:**
+  - `config/controllers.yaml`, `launch/gazebo.launch.py`, `src/amr_ix1_bringup/config/controllers_real.yaml`, `launch/real_bringup.launch.py`: Configured `arm_controller` (`joint_trajectory_controller`) over all 4 arm joints and enforced deterministic spawner ordering (`OnProcessExit`) to eliminate controller startup race conditions.
+- **`src/amr_ix1_navigation`:**
+  - `config/laser_filter.yaml`, `config/nav2_params.yaml`, `CMakeLists.txt`: Added `LaserScanBoxFilter` publishing `/lidar_filtered` so the deployed/patrolling arm never injects phantom obstacles into the Nav2 local costmap, SLAM, or AMCL.
+- **`src/amr_ix1_mission`:**
+  - `config/inspection_waypoints_cell_centers.yaml` & `waypoint_recorder.py`: Upgraded waypoint storage to **Schema v2** (`x`, `y`, `yaw`, `arm: {shoulder_joint, elbow_joint, cam_stand_joint}`, `cam_box_angle`, `dwell`).
+  - `inspection_mission.py`: Implemented the full 4-DOF mission lifecycle (`IDLE` $\rightarrow$ `NAVIGATE` in `PATROL_ARM_POSE` $\rightarrow$ `ARRIVED` $\rightarrow$ `DEPLOY` $\rightarrow$ `AIM` $\rightarrow$ `CAPTURE` with AI server handshake $\rightarrow$ `PATROL`/`STOW` $\rightarrow$ `NEXT`), enforced hard `0.0 rad` stow interlock (`DEFAULT_ARM_TIMEOUT_SEC = 15.0`) before docking/pause/cancel, and published `arm_state` in `/mission/status`.
+- **`src/amr_dashboard_bridge`, `dashboard/`, & `docs/`:**
+  - `telemetry_node.py`, `estop_gate_node.py`, `docs/mqtt_contract.md`: Published live 4-DOF joint angles (`shoulder`, `elbow`, `wrist`, `cam_box_angle`) on `telemetry/joints`, added `arm_state` to `mission/status`, and froze arm trajectories upon E-STOP latching.
+  - `dashboard/node-red/flows.json`, `settings.js`, `docker-compose.yml`, `public/`: Mounted `.STL` visual meshes and `Main_AMR_IX1_map.png` into the FlowFuse 3D Digital Twin with real-time 4-DOF joint articulation.
+  - `docs/Phase-R-Handoff-Report.md`: Authored the Phase R handoff specification including final URDF joint limits and `.STL` mesh inventory.
+
+### Build and Runtime Verification
+- Built the full ROS 2 workspace (`colcon build --symlink-install`) and verified clean Xacro expansion.
+- Verified end-to-end simulation execution in Ignition Gazebo Fortress + Nav2 + `amr_dashboard_bridge` + Node-RED: confirmed stowed `0.0 rad` startup across Gazebo/RViz/3D Twin, clean `PATROL_ARM_POSE` transit without costmap self-detection, live 4-DOF arm articulation in the 3D Digital Twin, E-STOP trajectory freeze/unlatch, and two-stage reverse docking with stow interlock.

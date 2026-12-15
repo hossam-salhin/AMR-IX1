@@ -1,13 +1,6 @@
 <?xml version="1.0"?>
-<!-- Robot body: materials, links, joints (CAD-derived). This is the ONLY file to replace
-     when the new mechanical design is ready. See urdf/README.md for the names that must be kept. -->
+<!-- Robot body: materials, links, joints (CAD-derived from Inspection Rover_urdf.urdf). -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-
-  <!-- ================================================================
-       AMR-IX1 Inspection Robot — URDF/Xacro Description
-       Maintainer: Hossam
-       License: Apache-2.0
-  ================================================================ -->
 
   <!-- ── Materials ────────────────────────────────────────────────── -->
   <material name="dark_grey">
@@ -28,6 +21,9 @@
   <material name="blue_grey">
     <color rgba="0.792 0.820 0.933 1.0"/>
   </material>
+  <material name="arm_lavender">
+    <color rgba="0.753 0.753 1.0 1.0"/>
+  </material>
 
   <!-- ================================================================
        BASE FOOTPRINT — dummy root link (required by Nav2 and Gazebo)
@@ -35,337 +31,443 @@
   <link name="base_footprint"/>
 
   <joint name="base_footprint_joint" type="fixed">
-    <origin xyz="0 0 0.3347" rpy="0 0 0"/>
+    <origin xyz="0 0 ${base_footprint_z}" rpy="0 0 0"/>
     <parent link="base_footprint"/>
     <child  link="base_link"/>
   </joint>
 
   <!-- ================================================================
-       BASE LINK
+       BASE LINK (Balanced CoM at x=0.0 for centered skid-steer rotation)
   ================================================================ -->
   <link name="base_link">
     <inertial>
-      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
-      <mass value="17.7024"/>
+      <origin xyz="0.0 -0.0019 0.02" rpy="0 0 0"/>
+      <mass value="16.0"/>
       <inertia
-        ixx="0.212987" ixy="-4.778E-07" ixz="0.014399"
-        iyy="0.266448"  iyz="0.002175"
-        izz="0.358088"/>
+        ixx="0.45" ixy="0.0" ixz="0.0"
+        iyy="0.85" iyz="0.0"
+        izz="0.85"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <mesh filename="package://amr_ix1_description/meshes/visual/base_link.STL"/>
       </geometry>
-      <material name="dark_grey"/>
+      <material name="blue_grey"/>
     </visual>
     <collision>
-      <origin xyz="0.10 0 0.11" rpy="0 0 0"/>
+      <origin xyz="${base_box_cx} ${base_box_cy} ${base_box_cz}" rpy="0 0 0"/>
       <geometry>
-        <box size="0.90 0.75 0.25"/> 
+        <box size="${base_box_x} ${base_box_y} ${base_box_z}"/>
       </geometry>
     </collision>
   </link>
 
   <!-- ================================================================
-       FRONT RIGHT WHEEL
+       WHEELS (FRW, FLW, RRW, RLW — unified +Y axis for diff_drive_controller)
   ================================================================ -->
+  <!-- Front Right Wheel -->
   <link name="F_R_W_Link">
     <inertial>
-      <origin rpy="0 0 0" xyz="0 0 0"/>
-      <mass value="1.5"/>
-      <inertia ixx="0.0029" ixy="0.0" ixz="0.0" iyy="0.0029" iyz="0.0" izz="0.0042"/>
+      <origin rpy="0 0 0" xyz="-4.22838285218941E-09 -0.00226048504844553 4.89805504341745E-06"/>
+      <mass value="1.42497064806465"/>
+      <inertia
+        ixx="0.00328863619068584" ixy="-1.65528398921262E-10" ixz="-2.4986267762498E-10"
+        iyy="0.00589371169232967" iyz="-3.90227440903417E-07"
+        izz="0.00328867111352958"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/F_R_W_Link.STL"/>
-              <scale>0.001 0.001 0.001</scale>
+        <mesh filename="package://amr_ix1_description/meshes/visual/FRW_Link.STL"/>
       </geometry>
-      <material name="light_grey"/>
+      <material name="dark_charcoal"/>
     </visual>
     <collision>
-	  <origin xyz="0 -0.025 0" rpy="1.5708 0 0"/> 
-	  <geometry>
-	    <cylinder radius="0.155" length="0.12"/> 
-	  </geometry>
+      <origin xyz="0 ${wheel_y_mesh_offset} 0" rpy="1.5708 0 0"/>
+      <geometry>
+        <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+      </geometry>
     </collision>
   </link>
 
   <joint name="F_R_W_joint" type="continuous">
-    <origin xyz="0.36 -0.45 -0.0300" rpy="0 0 0"/>
+    <origin xyz="${wheel_x_offset} ${wheel_y_right_joint} ${wheel_z_offset}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="F_R_W_Link"/>
     <axis xyz="0 1 0"/>
-    <dynamics damping="3.0" friction="2.0"/>
   </joint>
 
-  <!-- ================================================================
-       FRONT LEFT WHEEL
-  ================================================================ -->
+  <!-- Front Left Wheel -->
   <link name="F_L_W_Link">
     <inertial>
-      <origin rpy="0 0 0" xyz="0 0 0"/>
-      <mass value="1.5"/>
-      <inertia ixx="0.0029" ixy="0.0" ixz="0.0" iyy="0.0029" iyz="0.0" izz="0.0042"/>
+      <origin rpy="0 0 0" xyz="4.22838279667825E-09 0.00226048504844545 4.89805504338969E-06"/>
+      <mass value="1.42497064806465"/>
+      <inertia
+        ixx="0.00328863619068583" ixy="-1.65528352808925E-10" ixz="2.498626816065E-10"
+        iyy="0.00589371169232966" iyz="3.90227440903952E-07"
+        izz="0.00328867111352958"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/F_L_W_Link.STL"/>
-              <scale>0.001 0.001 0.001</scale>
+        <mesh filename="package://amr_ix1_description/meshes/visual/FLW_Link.STL"/>
       </geometry>
-      <material name="light_grey"/>
+      <material name="dark_charcoal"/>
     </visual>
     <collision>
-	  <origin xyz="0 0.025 0" rpy="1.5708 0 0"/> 
-	  <geometry>
-	    <cylinder radius="0.155" length="0.12"/> 
-	  </geometry>
+      <origin xyz="0 ${-wheel_y_mesh_offset} 0" rpy="1.5708 0 0"/>
+      <geometry>
+        <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+      </geometry>
     </collision>
   </link>
 
   <joint name="F_L_W_joint" type="continuous">
-    <origin xyz="0.36 0.45 -0.0300" rpy="0 0 0"/>
+    <origin xyz="${wheel_x_offset} ${wheel_y_left_joint} ${wheel_z_offset}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="F_L_W_Link"/>
     <axis xyz="0 1 0"/>
-    <dynamics damping="3.0" friction="2.0"/>
   </joint>
 
-  <!-- ================================================================
-       BACK RIGHT WHEEL
-  ================================================================ -->
+  <!-- Back Right Wheel -->
   <link name="B_R_W_Link">
     <inertial>
-      <origin rpy="0 0 0" xyz="0 0 0"/>
-      <mass value="1.5"/>
-      <inertia ixx="0.0029" ixy="0.0" ixz="0.0" iyy="0.0029" iyz="0.0" izz="0.0042"/>
+      <origin rpy="0 0 0" xyz="-4.22838264402259E-09 -0.00226048504844549 4.89805504330643E-06"/>
+      <mass value="1.42497064806465"/>
+      <inertia
+        ixx="0.00328863619068584" ixy="-1.65528435088559E-10" ixz="-2.49862677281339E-10"
+        iyy="0.00589371169232967" iyz="-3.90227440903823E-07"
+        izz="0.00328867111352958"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/B_R_W_Link.STL"/>
-              <scale>0.001 0.001 0.001</scale>
+        <mesh filename="package://amr_ix1_description/meshes/visual/RRW_Link.STL"/>
       </geometry>
-      <material name="light_grey"/>
+      <material name="dark_charcoal"/>
     </visual>
     <collision>
-	  <origin xyz="0 -0.025 0" rpy="1.5708 0 0"/> 
-	  <geometry>
-	    <cylinder radius="0.155" length="0.12"/> 
-	  </geometry>
+      <origin xyz="0 ${wheel_y_mesh_offset} 0" rpy="1.5708 0 0"/>
+      <geometry>
+        <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+      </geometry>
     </collision>
   </link>
 
   <joint name="B_R_W_joint" type="continuous">
-    <origin xyz="-0.36 -0.45 -0.0300" rpy="0 0 0"/>
+    <origin xyz="${-wheel_x_offset} ${wheel_y_right_joint} ${wheel_z_offset}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="B_R_W_Link"/>
     <axis xyz="0 1 0"/>
-    <dynamics damping="3.0" friction="2.0"/>
   </joint>
 
-  <!-- ================================================================
-       BACK LEFT WHEEL
-  ================================================================ -->
+  <!-- Back Left Wheel -->
   <link name="B_L_W_Link">
     <inertial>
-      <origin rpy="0 0 0" xyz="0 0 0"/>
-      <mass value="1.5"/>
-      <inertia ixx="0.0029" ixy="0.0" ixz="0.0" iyy="0.0029" iyz="0.0" izz="0.0042"/>
+      <origin rpy="0 0 0" xyz="4.22838281055604E-09 0.00226048504844545 4.89805504333418E-06"/>
+      <mass value="1.42497064806466"/>
+      <inertia
+        ixx="0.00328863619068585" ixy="-1.65528428368969E-10" ixz="2.49862675645154E-10"
+        iyy="0.00589371169232969" iyz="3.90227440906115E-07"
+        izz="0.00328867111352959"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/B_L_W_Link.STL"/>
-              <scale>0.001 0.001 0.001</scale>
+        <mesh filename="package://amr_ix1_description/meshes/visual/RLW_Link.STL"/>
       </geometry>
-      <material name="light_grey"/>
+      <material name="dark_charcoal"/>
     </visual>
     <collision>
-	  <origin xyz="0 0.025 0" rpy="1.5708 0 0"/> 
-	  <geometry>
-	    <cylinder radius="0.155" length="0.12"/> 
-	  </geometry>
+      <origin xyz="0 ${-wheel_y_mesh_offset} 0" rpy="1.5708 0 0"/>
+      <geometry>
+        <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+      </geometry>
     </collision>
   </link>
 
   <joint name="B_L_W_joint" type="continuous">
-    <origin xyz="-0.36 0.45 -0.0300" rpy="0 0 0"/>
+    <origin xyz="${-wheel_x_offset} ${wheel_y_left_joint} ${wheel_z_offset}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="B_L_W_Link"/>
     <axis xyz="0 1 0"/>
-    <dynamics damping="3.0" friction="2.0"/>
   </joint>
 
   <!-- ================================================================
-       IMU
+       IMU SENSOR LINK
   ================================================================ -->
   <link name="imu_Link">
     <inertial>
-      <origin xyz="-0.000400 0.000132 0.006812" rpy="0 0 0"/>
-      <mass value="0.010837"/>
+      <origin xyz="3.52730388930578E-06 -0.000782993291115808 -0.000732784002351217" rpy="0 0 0"/>
+      <mass value="0.000739779245066615"/>
       <inertia
-        ixx="9.951E-07" ixy="2.081E-08" ixz="1.091E-08"
-        iyy="9.555E-07"  iyz="-3.252E-09"
-        izz="1.642E-06"/>
+        ixx="1.11585977014329E-08" ixy="-7.0070264849311E-12" ixz="1.02373614274767E-22"
+        iyy="2.93124836992444E-08" iyz="-1.05163705801043E-23"
+        izz="4.01649138561156E-08"/>
     </inertial>
     <visual>
-      <origin xyz="0 0 0" rpy="3.14159 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <mesh filename="package://amr_ix1_description/meshes/visual/imu_Link.STL"/>
       </geometry>
       <material name="metal_grey"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="3.14159 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/collision/imu_Link.STL"/>
+        <box size="0.02 0.02 0.005"/>
       </geometry>
     </collision>
   </link>
 
   <joint name="imu_joint" type="fixed">
-    <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+    <origin xyz="${imu_xyz}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="imu_Link"/>
   </joint>
 
   <!-- ================================================================
-       LIDAR
+       LIDAR SENSOR LINK (kept as laser_Link for Gazebo/Nav2 compatibility)
   ================================================================ -->
   <link name="laser_Link">
     <inertial>
-      <origin xyz="-0.005720 0.001226 -0.009051" rpy="0 0 0"/>
-      <mass value="0.141654"/>
+      <origin xyz="-4.56029456627483E-08 -7.748111580691E-05 -0.0118433629215849" rpy="0 0 0"/>
+      <mass value="0.102513128454992"/>
       <inertia
-        ixx="5.691E-05" ixy="-2.879E-07" ixz="-1.248E-05"
-        iyy="8.932E-05"  iyz="7.219E-07"
-        izz="1.087E-04"/>
+        ixx="3.53118153066164E-05" ixy="8.68343576153142E-11" ixz="-1.42656718274654E-11"
+        iyy="3.50509923406771E-05" iyz="-1.05221146115817E-07"
+        izz="4.3497345061863E-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/laser_Link.STL"/>
+        <mesh filename="package://amr_ix1_description/meshes/visual/lidar_Link.STL"/>
       </geometry>
-      <material name="dark_charcoal"/>
+      <material name="dark_grey"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0 -0.01" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/collision/laser_Link.STL"/>
+        <cylinder radius="0.036" length="0.04"/>
       </geometry>
     </collision>
   </link>
 
   <joint name="laser_joint" type="fixed">
-    <origin xyz="0.415447680695362 -0.00758871084657819 0.27756000072765" rpy="0 0 0"/>
+    <origin xyz="${lidar_x} ${lidar_y} ${lidar_z}" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child  link="laser_Link"/>
   </joint>
 
   <!-- ================================================================
-       CAMERA STAND
+       4-DOF INSPECTION ARM & CAMERA BOX (CAD Visuals + Inertials)
+       arm_base -> shoulder -> elbow -> wrist (cam_stand_joint) -> cam_box -> cam
   ================================================================ -->
-  <link name="cam_stand_Link">
+  <link name="arm_base_Link">
     <inertial>
-      <origin xyz="0.005597 0.032884 -0.000945" rpy="0 0 0"/>
-      <mass value="0.008532"/>
+      <origin xyz="-0.00158924818042072 -0.00702486560414317 0.00961021834518927" rpy="0 0 0"/>
+      <mass value="0.195859617620516"/>
       <inertia
-        ixx="5.125E-06" ixy="-1.127E-07" ixz="2.108E-09"
-        iyy="9.300E-07"  iyz="1.718E-08"
-        izz="4.259E-06"/>
+        ixx="0.000181188793039709" ixy="-1.45254656193611E-06" ixz="8.53383807710648E-06"
+        iyy="0.000189775696883056" iyz="8.18601348210685E-06"
+        izz="0.000304264283776985"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/cam_stand_Link.STL"/>
+        <mesh filename="package://amr_ix1_description/meshes/visual/arm_base_Link.STL"/>
       </geometry>
       <material name="blue_grey"/>
     </visual>
     <collision>
+      <origin xyz="0 0 0.015" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.07 0.07 0.03"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="arm_base_joint" type="fixed">
+    <origin xyz="0.158384085550777 -0.00186506976270456 0.216121111653931" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child  link="arm_base_Link"/>
+  </joint>
+
+  <!-- Shoulder (Up-Down) -->
+  <link name="shoulder_Link">
+    <inertial>
+      <origin xyz="-0.160167174496686 0.0101812673119089 0.0413772434100861" rpy="0 0 0"/>
+      <mass value="0.274810655307823"/>
+      <inertia
+        ixx="0.000190922515848727" ixy="2.96407340152451E-07" ixz="0.000507892205330995"
+        iyy="0.00220757274142079"  iyz="-1.63421617634942E-07"
+        izz="0.00205059242154022"/>
+    </inertial>
+    <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/collision/cam_stand_Link.STL"/>
+        <mesh filename="package://amr_ix1_description/meshes/visual/shoulder_Link.STL"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.145 0.0 0.037" rpy="0 0.25 0"/>
+      <geometry>
+        <box size="0.28 0.045 0.045"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="shoulder_joint" type="revolute">
+    <origin xyz="-0.013742 0.0012 0.035453" rpy="0.000000 -0.250000 0.000000"/>
+    <parent link="arm_base_Link"/>
+    <child  link="shoulder_Link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-1.640000" upper="0.030000" effort="15.0" velocity="1.5"/>
+    <dynamics damping="0.15" friction="0.1"/>
+  </joint>
+
+  <!-- Elbow (Up-Down) -->
+  <link name="elbow_Link">
+    <inertial>
+      <origin xyz="0.0906753807982449 -0.00915235036539752 0.0474182326648325" rpy="0 0 0"/>
+      <mass value="0.126205000271889"/>
+      <inertia
+        ixx="8.58850376431715E-05" ixy="1.23443631032074E-05" ixz="-0.000125062758823154"
+        iyy="0.000332212016539604" iyz="6.5430675424952E-06"
+        izz="0.000255651943924906"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://amr_ix1_description/meshes/visual/elbow_Link.STL"/>
+      </geometry>
+      <material name="arm_lavender"/>
+    </visual>
+    <collision>
+      <origin xyz="0.08 0.0 0.042" rpy="0 -0.48 0"/>
+      <geometry>
+        <box size="0.17 0.04 0.04"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="elbow_joint" type="revolute">
+    <origin xyz="-0.29063 -0.0061 0.074382" rpy="-0.000000 0.654000 -0.000000"/>
+    <parent link="shoulder_Link"/>
+    <child  link="elbow_Link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.107500" upper="2.954000" effort="12.0" velocity="1.5"/>
+    <dynamics damping="0.12" friction="0.1"/>
+  </joint>
+
+  <!-- Wrist (Up-Down, kept as cam_stand_joint for mission & telemetry compatibility) -->
+  <link name="wrist_Link">
+    <inertial>
+      <origin xyz="0.000913474723645391 -0.016606836344737 0.0292105134873816" rpy="0 0 0"/>
+      <mass value="0.0291270866005361"/>
+      <inertia
+        ixx="1.26236108408196E-05" ixy="1.05350534373756E-07" ixz="-1.39411652033065E-07"
+        iyy="9.32863832455614E-06" iyz="3.27030823019525E-06"
+        izz="8.36108692108811E-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://amr_ix1_description/meshes/visual/wrist_Link.STL"/>
+      </geometry>
+      <material name="blue_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 -0.016 0.026" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.035 0.04 0.045"/>
       </geometry>
     </collision>
   </link>
 
   <joint name="cam_stand_joint" type="revolute">
-    <origin xyz="-0.18673 -0.066898 0.75053" rpy="0 0 0"/>
-    <parent link="base_link"/>
-    <child  link="cam_stand_Link"/>
-    <axis xyz="0 1 0"/>
-    <limit lower="-0.7854" upper="0.2" effort="10.0" velocity="1.5" />
-    <dynamics damping="0.1" friction="0.1"/>	
+    <origin xyz="0.16104 -0.00115 0.084761" rpy="-0.000000 1.047000 -0.000000"/>
+    <parent link="elbow_Link"/>
+    <child  link="wrist_Link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.523800" upper="1.204080" effort="10.0" velocity="1.5"/>
+    <dynamics damping="0.08" friction="0.05"/>
   </joint>
 
-  <!-- ================================================================
-       CAMERA
-  ================================================================ -->
-  <link name="camera_Link">
+  <!-- Camera Box (Right-Left Pan Angle = cam_box_joint) -->
+  <link name="cam_box_Link">
     <inertial>
-      <origin xyz="-0.010605 -5.056E-05 -0.001198" rpy="0 0 0"/>
-      <mass value="0.025772"/>
+      <origin xyz="-0.00257334185266783 0.000212057535703136 0.0176507354376021" rpy="0 0 0"/>
+      <mass value="0.0430976258852587"/>
       <inertia
-        ixx="6.271E-06" ixy="1.006E-11" ixz="3.897E-09"
-        iyy="4.255E-06"  iyz="1.509E-10"
-        izz="4.285E-06"/>
+        ixx="3.15681148069583E-05" ixy="-1.20404545669481E-06" ixz="-1.17954085577916E-07"
+        iyy="1.39000622364051E-05" iyz="3.83112964804014E-08"
+        izz="2.80733349802475E-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/camera_Link.STL"/>
-      </geometry>
-      <material name="white"/>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/collision/camera_Link.STL"/>
-      </geometry>
-    </collision>
-  </link>
-
-  <joint name="camera_joint" type="fixed">
-    <origin xyz="0.028695 0.053607 0.000157" rpy="0 0 0"/>
-    <parent link="cam_stand_Link"/>
-    <child  link="camera_Link"/>
-  </joint>
-
-  <!-- ================================================================
-       THERMAL CAMERA
-  ================================================================ -->
-  <link name="thermal_link">
-    <inertial>
-      <origin xyz="-0.009412 0.000127 -0.000586" rpy="0 0 0"/>
-      <mass value="0.024852"/>
-      <inertia
-        ixx="6.238E-06" ixy="1.086E-11" ixz="3.867E-09"
-        iyy="4.239E-06"  iyz="-6.644E-11"
-        izz="4.273E-06"/>
-    </inertial>
-    <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/visual/thermal_link.STL"/>
+        <mesh filename="package://amr_ix1_description/meshes/visual/cam_box_Link.STL"/>
       </geometry>
       <material name="blue_grey"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0.0 0.0 0.018" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://amr_ix1_description/meshes/collision/thermal_link.STL"/>
+        <box size="0.05 0.075 0.04"/>
       </geometry>
     </collision>
   </link>
 
-  <joint name="thermal_joint" type="fixed">
-    <origin xyz="0.027189 0.016420 -0.000526" rpy="0 0 0"/>
-    <parent link="cam_stand_Link"/>
-    <child  link="thermal_link"/>
+  <joint name="cam_box_joint" type="revolute">
+    <origin xyz="0.0016624 -0.0325 0.05302" rpy="0.002504 -0.000100 0.079961"/>
+    <parent link="wrist_Link"/>
+    <child  link="cam_box_Link"/>
+    <axis xyz="0.031338 0 0.99951"/>
+    <limit lower="-1.650800" upper="1.490800" effort="4.0" velocity="1.5"/>
+    <dynamics damping="0.06" friction="0.04"/>
   </joint>
 
+  <!-- CAD Camera Module (Fixed on Camera Box) -->
+  <link name="cam_Link">
+    <inertial>
+      <origin xyz="-0.00643047454621751 0.000232176450108923 0.00120497316661261" rpy="0 0 0"/>
+      <mass value="0.00631159859023392"/>
+      <inertia
+        ixx="1.17007117312362E-06" ixy="-3.17240510392843E-08" ixz="-9.21218857994291E-08"
+        iyy="7.07881965517022E-07" iyz="5.91615263327546E-09"
+        izz="6.56413166473407E-07"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://amr_ix1_description/meshes/visual/cam_Link.STL"/>
+      </geometry>
+      <material name="dark_charcoal"/>
+    </visual>
+  </link>
+
+  <joint name="cam_joint" type="fixed">
+    <origin xyz="0.015919 -0.015873 0.014368" rpy="0 0 0"/>
+    <parent link="cam_box_Link"/>
+    <child  link="cam_Link"/>
+  </joint>
+
+  <!-- Gazebo RGB & Thermal Sensor Frames attached to cam_Link -->
+  <link name="camera_Link"/>
+  <joint name="camera_joint" type="fixed">
+    <origin xyz="0.01 0.0 0.0" rpy="0 0 0"/>
+    <parent link="cam_Link"/>
+    <child  link="camera_Link"/>
+  </joint>
+
+  <link name="thermal_link"/>
+  <joint name="thermal_joint" type="fixed">
+    <origin xyz="0.01 0.0 0.0" rpy="0 0 0"/>
+    <parent link="cam_Link"/>
+    <child  link="thermal_link"/>
+  </joint>
 
 </robot>

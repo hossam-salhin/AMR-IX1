@@ -68,5 +68,28 @@
       <uri>model://amr_inspection_facility</uri>
       <pose>0 0 0 0 0 0</pose>
     </include>
+
+    <include>
+    <uri>model://tank_leak_decal_1</uri>
+    <name>tank_1_rust_leak</name>
+    <pose>12.216800 34.840000 2.363050 0.000000 0.010818 -0.221123</pose>
+  </include>
+  <include>
+    <uri>model://tank_leak_decal_2</uri>
+    <name>tank_2_rust_leak</name>
+    <pose>11.806600 28.855400 2.757760 0.000000 0.000000 0.772966</pose>
+  </include>
+
+  <include>
+    <uri>model://pressure_gauge_decal_1</uri>
+    <name>pump_1_gauge</name>
+    <pose>24.272400 27.657200 0.271008 0.000000 0.000000 -1.562770</pose>
+  </include>
+  <include>
+    <uri>model://pressure_gauge_decal_2</uri>
+    <name>pump_2_gauge</name>
+    <pose>20.2605 27.6454 0.2938 0.000000 0.000000 -1.527740</pose>
+  </include>
+  
   </world>
 </sdf>

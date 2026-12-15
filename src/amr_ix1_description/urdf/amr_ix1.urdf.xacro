@@ -14,6 +14,7 @@
   <xacro:arg name="hardware" default="sim"/>
   <xacro:arg name="use_thermal" default="true"/>
 
+  <xacro:include filename="$(find amr_ix1_description)/urdf/amr_ix1_dimensions.xacro"/>
   <xacro:include filename="$(find amr_ix1_description)/urdf/amr_ix1_base.xacro"/>
   <xacro:include filename="$(find amr_ix1_description)/urdf/amr_ix1_ros2_control.xacro"/>
   <xacro:include filename="$(find amr_ix1_description)/urdf/amr_ix1_gazebo.xacro"/>

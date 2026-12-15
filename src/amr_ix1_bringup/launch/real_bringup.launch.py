@@ -10,11 +10,11 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-
 
 def generate_launch_description():
     pkg_description = get_package_share_directory('amr_ix1_description')
@@ -74,13 +74,41 @@ def generate_launch_description():
         output='screen',
     )
 
+    laser_filter = Node(
+        package='laser_filters',
+        executable='scan_to_scan_filter_chain',
+        name='scan_to_scan_filter_chain',
+        output='screen',
+        parameters=[
+            os.path.join(
+                get_package_share_directory('amr_ix1_navigation'),
+                'config',
+                'laser_filter.yaml'
+            ),
+            {'use_sim_time': False},
+        ],
+        remappings=[
+            ('scan', '/lidar'),
+            ('scan_filtered', '/lidar_filtered'),
+        ],
+    )
+
+    jsb_spawner = spawner('joint_state_broadcaster')
+    diff_spawner = spawner('diff_drive_controller')
+    arm_spawner = spawner('cam_stand_controller')
+
     return LaunchDescription([
         hardware,
         controllers_file,
         robot_state_publisher,
         controller_manager,
-        spawner('joint_state_broadcaster'),
-        spawner('diff_drive_controller'),
-        spawner('cam_stand_controller'),
+        jsb_spawner,
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=jsb_spawner,
+                on_exit=[diff_spawner, arm_spawner],
+            )
+        ),
         twist_stamper,
+        laser_filter,
     ])

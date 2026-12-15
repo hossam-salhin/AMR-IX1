@@ -15,7 +15,7 @@ amr_telemetry_bridge:
     mission_status_topic: "/mission/status"
     mission_waypoints_topic: "/mission/waypoints"
     cam_joint_name: "cam_stand_joint"
-    waypoints_file: "inspection_waypoints_main_map.yaml"
+    waypoints_file: "inspection_waypoints_cell_centers.yaml"
     pose_rate_hz: 10.0
     joints_rate_hz: 10.0
     sensors_rate_hz: 5.0

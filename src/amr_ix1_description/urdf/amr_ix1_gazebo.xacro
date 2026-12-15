@@ -11,44 +11,38 @@
     </gazebo>
 
 
-    <!-- Wheel friction properties for Gazebo -->
+   <!-- Wheel friction properties for Gazebo (yaw-invariant isotropic friction + damping) -->
     <gazebo reference="F_R_W_Link">
-      <mu1>1.0</mu1>
-      <mu2>0.05</mu2>
-      <fdir1>1 0 0</fdir1>
-      <kp>10000000.0</kp> 
-      <kd>1.0</kd>
+      <mu1>0.75</mu1>
+      <mu2>0.75</mu2>
+      <kp>500000.0</kp>
+      <kd>120.0</kd>
       <minDepth>0.001</minDepth>
     </gazebo>
 
     <gazebo reference="F_L_W_Link">
-      <mu1>1.0</mu1>
-      <mu2>0.05</mu2>
-      <fdir1>1 0 0</fdir1>
-      <kp>10000000.0</kp> 
-      <kd>1.0</kd>
+      <mu1>0.75</mu1>
+      <mu2>0.75</mu2>
+      <kp>500000.0</kp>
+      <kd>120.0</kd>
       <minDepth>0.001</minDepth>
     </gazebo>
 
     <gazebo reference="B_R_W_Link">
-      <mu1>1.0</mu1>
-      <mu2>0.05</mu2>
-      <fdir1>1 0 0</fdir1>
-      <kp>10000000.0</kp> 
-      <kd>1.0</kd>
+      <mu1>0.75</mu1>
+      <mu2>0.75</mu2>
+      <kp>500000.0</kp>
+      <kd>120.0</kd>
       <minDepth>0.001</minDepth>
     </gazebo>
 
     <gazebo reference="B_L_W_Link">
-      <mu1>1.0</mu1>
-      <mu2>0.05</mu2>
-      <fdir1>1 0 0</fdir1>
-      <kp>10000000.0</kp> 
-      <kd>1.0</kd>
+      <mu1>0.75</mu1>
+      <mu2>0.75</mu2>
+      <kp>500000.0</kp>
+      <kd>120.0</kd>
       <minDepth>0.001</minDepth>
     </gazebo>
-
-
 
 
     <!-- ================================================================
@@ -65,8 +59,8 @@
             <horizontal>
               <samples>360</samples>
               <resolution>1</resolution>
-              <min_angle>-2.9</min_angle>
-              <max_angle>2.9</max_angle>
+              <min_angle>-3.14</min_angle>
+              <max_angle>3.14</max_angle>
             </horizontal>
             <vertical>
               <samples>1</samples>

@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, Command
 from launch_ros.actions import Node
@@ -15,10 +15,12 @@ def generate_launch_description():
     pkg_gazebo      = get_package_share_directory('amr_ix1_gazebo')
     pkg_ros_gz_sim  = get_package_share_directory('ros_gz_sim')
     pkg_thermal     = get_package_share_directory('amr_ix1_thermal')
+    pkg_navigation  = get_package_share_directory('amr_ix1_navigation')
 
     # ── Resource paths ─────────────────────────────────────────
     ros2_share_dir    = os.path.dirname(pkg_description)
-    gazebo_models_dir = os.path.join(pkg_gazebo, 'worlds')
+    gazebo_worlds_dir = os.path.join(pkg_gazebo, 'worlds')
+    gazebo_models_dir = os.path.join(pkg_gazebo, 'models')
 
     # ── File paths ─────────────────────────────────────────────
     urdf_file        = os.path.join(pkg_description, 'urdf', 'amr_ix1.urdf.xacro')
@@ -40,9 +42,14 @@ def generate_launch_description():
     )
 
     # ── Environment — only what is necessary ──────────────────
+    existing_ign_path = os.environ.get('IGN_GAZEBO_RESOURCE_PATH', '')
+    ign_paths = [ros2_share_dir, gazebo_worlds_dir, gazebo_models_dir]
+    if existing_ign_path:
+        ign_paths.append(existing_ign_path)
+
     set_ign_resource_path = SetEnvironmentVariable(
         name='IGN_GAZEBO_RESOURCE_PATH',
-        value=ros2_share_dir + ':' + gazebo_models_dir
+        value=':'.join(ign_paths)
     )
 
     # ── Nodes ──────────────────────────────────────────────────
@@ -165,6 +172,25 @@ def generate_launch_description():
         parameters=[{'use_sim_time': LaunchConfiguration('use_sim_time')}]
     )
 
+    laser_filter = Node(
+        package='laser_filters',
+        executable='scan_to_scan_filter_chain',
+        name='scan_to_scan_filter_chain',
+        output='screen',
+        parameters=[
+            os.path.join(
+                pkg_navigation,
+                'config',
+                'laser_filter.yaml'
+            ),
+            {'use_sim_time': LaunchConfiguration('use_sim_time')},
+        ],
+        remappings=[
+            ('scan', '/lidar'),
+            ('scan_filtered', '/lidar_filtered'),
+        ],
+    )
+
     twist_stamper = Node(
         package='twist_stamper',
         executable='twist_stamper',
@@ -177,7 +203,37 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Prepare Gazebo active map for Dashboard (2D & 3D) — portable across machines/users
+    workspace_root = os.path.abspath(os.path.join(pkg_gazebo, '..', '..', '..', '..'))
+    nav_src_dir = os.path.join(workspace_root, 'src', 'amr_ix1_navigation')
+
+    prepare_script = os.path.join(nav_src_dir, 'scripts', 'prepare_dashboard_map.py')
+    if not os.path.isfile(prepare_script):
+        prepare_script = os.path.join(pkg_navigation, 'scripts', 'prepare_dashboard_map.py')
+
+    gazebo_map_yaml = os.path.join(nav_src_dir, 'maps', 'Main_AMR_IX1_map.yaml')
+    if not os.path.isfile(gazebo_map_yaml):
+        gazebo_map_yaml = os.path.join(pkg_navigation, 'maps', 'Main_AMR_IX1_map.yaml')
+
+    dashboard_assets_dir = os.path.join(workspace_root, 'dashboard', 'node-red', 'assets')
+    nodered_public_dir = os.path.expanduser('~/.node-red/public')
+
+    prepare_map_cmd = ExecuteProcess(
+        cmd=[
+            'python3',
+            prepare_script,
+            '--map-yaml',
+            gazebo_map_yaml,
+            '--assets-dir',
+            dashboard_assets_dir,
+            '--public-dir',
+            nodered_public_dir,
+        ],
+        output='screen',
+    )
+
     return LaunchDescription([
+        prepare_map_cmd,
         set_ign_resource_path,
         use_sim_time,
         robot_state_publisher,
@@ -190,4 +246,5 @@ def generate_launch_description():
         thermal_visualizer,
         rviz,
         twist_stamper,
+        laser_filter,
     ])

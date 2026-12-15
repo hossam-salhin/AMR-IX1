@@ -1,9 +1,9 @@
 # Controllers for running the AMR-IX1 outside Gazebo (hardware:=mock or hardware:=real).
 # Same controllers and values as amr_ix1_gazebo/config/controllers.yaml, except use_sim_time.
 #
-# TODO (after the new mechanical design and the wheel/motor tests):
-#   - wheel_radius and wheel_separation still hold the previous (Husky-matched) design values.
-#   - limits (max_velocity / max_acceleration) must be re-checked against the real motors.
+# Note (Revision R):
+#  - wheel_radius (0.09725 m) and wheel_separation (0.5652 m) are synced with amr_ix1_dimensions.xacro.
+#  - limits (max_velocity / max_acceleration) and wheel_separation_multiplier must be calibrated on real motors.
 controller_manager:
   ros__parameters:
     update_rate: 50
@@ -21,13 +21,16 @@ controller_manager:
 cam_stand_controller:
   ros__parameters:
     joints:
+      - shoulder_joint
+      - elbow_joint
       - cam_stand_joint
+      - cam_box_joint
     command_interfaces:
       - position
-
     state_interfaces:
       - position
       - velocity
+    allow_partial_joints_goal: true
 
 
 diff_drive_controller:
@@ -35,9 +38,9 @@ diff_drive_controller:
     left_wheel_names: ["F_L_W_joint", "B_L_W_joint"]
     right_wheel_names: ["F_R_W_joint", "B_R_W_joint"]
 
-    # Previous design values (see TODO above)
-    wheel_separation: 0.9
-    wheel_radius: 0.155
+    # Physical dimensions synced with amr_ix1_dimensions.xacro (Revision R)
+    wheel_separation: 0.5652
+    wheel_radius: 0.09725
 
     wheel_separation_multiplier: 1.0
     left_wheel_radius_multiplier: 1.0

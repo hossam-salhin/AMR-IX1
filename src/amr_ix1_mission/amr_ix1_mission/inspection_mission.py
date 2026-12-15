@@ -1,35 +1,102 @@
 #!/usr/bin/env python3
 
 import csv
+import json
 import math
 import os
-import time
 import threading
+import time
 from datetime import datetime
-import json
 
 import cv2
 import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformListener
-from geometry_msgs.msg import Twist
-from std_msgs.msg import String
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-CAMERA_JOINT = 'cam_stand_joint'
+# 0.0 rad on all 4 joints = Stowed / Folded on chassis (0.05 rad soft margin inside URDF limits)
+ARM_JOINTS = [
+    ('shoulder_joint',  -1.590000, 0.000000),
+    ('elbow_joint',     -0.057500, 2.904000),
+    ('cam_stand_joint', -0.473800, 1.154000),
+    ('cam_box_joint',   -1.600000, 1.440000),
+]
+ARM_JOINT_NAMES = [j[0] for j in ARM_JOINTS]
+ARM_JOINT_LIMITS = {j[0]: (j[1], j[2]) for j in ARM_JOINTS}
+
+# 1) Stowed pose (0.0 rad): used at startup/idle, docking, charging, and mission end
+STOWED_ARM_POSE = {
+    'shoulder_joint':  0.0,
+    'elbow_joint':     0.0,
+    'cam_stand_joint': 0.0,
+    'cam_box_joint':   0.0,
+}
+
+# 2) Deploy clearance pose: lifts arm safely above chassis before aiming at station target
+DEPLOY_ARM_POSE = {
+    'shoulder_joint':  -0.250000,
+    'elbow_joint':      0.654000,
+    'cam_stand_joint':  1.047000,
+    'cam_box_joint':    0.000000,
+}
+
+# 3) Patrol pose: multi-joint open/angled camera pose during NAVIGATE for floor/safety/oil AI inspection
+PATROL_ARM_POSE = {
+    'shoulder_joint':  -0.350000,
+    'elbow_joint':      0.850000,
+    'cam_stand_joint':  0.950000,
+    'cam_box_joint':   -0.120000,
+}
+
 CAMERA_CONTROLLER_TOPIC = '/cam_stand_controller/joint_trajectory'
-CAMERA_MIN_PITCH = -0.7854
-CAMERA_MAX_PITCH = 0.2
-CAMERA_COMMAND_DURATION = 2.0
-CAMERA_TOLERANCE = 0.01
+CAMERA_COMMAND_DURATION = 3.5
+CAMERA_TOLERANCE = 0.02
+DEFAULT_NAV_TIMEOUT_SEC = 300.0
+DEFAULT_ARM_TIMEOUT_SEC = 15.0
 
+
+def _clamp_arm_targets(targets):
+    clamped = {}
+    for j in ARM_JOINT_NAMES:
+        low, high = ARM_JOINT_LIMITS[j]
+        clamped[j] = max(low, min(high, float(targets[j])))
+    return clamped
+
+
+def extract_station_arm_targets(station_cfg):
+    """Extract all 4 joint targets supporting Schema v2 (arm + cam_box_angle), v1 flat, and legacy camera_pitch."""
+    if isinstance(station_cfg.get('arm'), dict) or 'cam_box_angle' in station_cfg:
+        arm_blk = station_cfg.get('arm') or {}
+        targets = {
+            'shoulder_joint':  arm_blk.get('shoulder', PATROL_ARM_POSE['shoulder_joint']),
+            'elbow_joint':     arm_blk.get('elbow',    PATROL_ARM_POSE['elbow_joint']),
+            'cam_stand_joint': arm_blk.get('wrist',    PATROL_ARM_POSE['cam_stand_joint']),
+            'cam_box_joint':   station_cfg.get('cam_box_angle', PATROL_ARM_POSE['cam_box_joint']),
+        }
+        return _clamp_arm_targets(targets)
+
+    has_4dof = any(k in station_cfg for k in ARM_JOINT_NAMES)
+    if has_4dof:
+        targets = {
+            j: float(station_cfg.get(j, PATROL_ARM_POSE[j]))
+            for j in ARM_JOINT_NAMES
+        }
+        return _clamp_arm_targets(targets)
+
+    # Legacy YAML with camera_pitch only (relative to old zero -> shift by +1.047)
+    legacy_pitch = float(station_cfg.get('camera_pitch', 0.0)) + 1.047
+    targets = dict(PATROL_ARM_POSE)
+    targets['cam_stand_joint'] = legacy_pitch
+    return _clamp_arm_targets(targets)
 
 class InspectionMission(Node):
     def __init__(self):
@@ -54,11 +121,21 @@ class InspectionMission(Node):
         self.declare_parameter('dock_approach_dist', 0.85)
         self.declare_parameter('dock_reverse_speed', 0.12)
 
+        # Timeouts & AI Server inspection handshake parameters
+        self.declare_parameter('nav_timeout_sec', DEFAULT_NAV_TIMEOUT_SEC)
+        self.declare_parameter('arm_timeout_sec', DEFAULT_ARM_TIMEOUT_SEC)
+        self.declare_parameter('wait_for_ai_ack', False)
+        self.declare_parameter('ai_ack_timeout_sec', 10.0)
+
         self.use_thermal = bool(self.get_parameter('use_thermal').value)
         self.daemon_mode = bool(self.get_parameter('daemon_mode').value)
         self.auto_start = bool(self.get_parameter('auto_start').value)
         self.patrol_interval_sec = float(self.get_parameter('patrol_interval_sec').value)
         self.auto_dock_on_complete = bool(self.get_parameter('auto_dock_on_complete').value)
+        self.nav_timeout_sec = float(self.get_parameter('nav_timeout_sec').value)
+        self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
+        self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
+        self.ai_ack_timeout_sec = float(self.get_parameter('ai_ack_timeout_sec').value)
 
         self.bridge = CvBridge()
 
@@ -67,7 +144,8 @@ class InspectionMission(Node):
         self.rgb_time = None
         self.thermal_time = None
 
-        self.latest_camera_pitch = None
+        self.latest_arm_positions = {}
+        self.arm_moving = False
 
         self.create_subscription(
             Image, '/camera/image', self.rgb_callback, 10
@@ -77,10 +155,10 @@ class InspectionMission(Node):
                 Image, '/thermal/image', self.thermal_callback, 10
             )
         self.create_subscription(
-            JointState, '/joint_states', self.camera_state_callback, 10
+            JointState, '/joint_states', self.joint_state_callback, 10
         )
 
-        self.camera_command_pub = self.create_publisher(
+        self.arm_command_pub = self.create_publisher(
             JointTrajectory, CAMERA_CONTROLLER_TOPIC, 10
         )
 
@@ -91,6 +169,18 @@ class InspectionMission(Node):
         self.mission_waypoints_pub = self.create_publisher(
             String, '/mission/waypoints', 10
         )
+
+        # AI server control & acknowledgment topics
+        self.ai_cmd_pub = self.create_publisher(
+            String, '/ai/inspect_cmd', 10
+        )
+        self.ai_ack_lock = threading.Lock()
+        self.ai_ack_received = False
+        self.ai_ack_station = ''
+        self.create_subscription(
+            String, '/ai/inspect_ack', self._ai_ack_cb, 10
+        )
+
         self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
 
         self.tf_buffer = Buffer()
@@ -99,9 +189,88 @@ class InspectionMission(Node):
         self.cmd_lock = threading.Lock()
         self.pending_cmd = None
         self.paused = False
+        self.estop_latched = False
         self.create_subscription(
             String, '/mission/cmd', self._mission_cmd_cb, 10
         )
+        estop_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(
+            Bool, '/estop/state', self._estop_state_cb, estop_qos
+        )
+
+    def _ai_ack_cb(self, msg):
+        status = ''
+        station = ''
+        try:
+            data = json.loads(msg.data)
+            status = str(data.get('status', data.get('result', ''))).strip().lower()
+            station = str(data.get('station', '')).strip()
+        except Exception:
+            status = msg.data.strip().lower()
+
+        if status in ('ok', 'done', 'complete', 'completed', 'ready', 'true', '1'):
+            with self.ai_ack_lock:
+                self.ai_ack_received = True
+                self.ai_ack_station = station
+            self.get_logger().info(f'Received /ai/inspect_ack (station={station or "any"}, status={status})')
+
+    def publish_ai_mode(self, command, station='', index=0):
+        msg = String()
+        msg.data = json.dumps({
+            'command': command,
+            'station': station,
+            'index': index,
+            'ts': round(time.time(), 3),
+        })
+        self.ai_cmd_pub.publish(msg)
+
+    def wait_for_ai_server_ack(self, station_name):
+        if not self.wait_for_ai_ack:
+            return 'skipped'
+
+        start = time.monotonic()
+        while rclpy.ok() and (time.monotonic() - start) < self.ai_ack_timeout_sec:
+            with self.ai_ack_lock:
+                if self.ai_ack_received and (
+                    not self.ai_ack_station or self.ai_ack_station == station_name
+                ):
+                    return 'acked'
+            time.sleep(0.05)
+
+        self.get_logger().warning(
+            f'{station_name}: AI server ack timed out after {self.ai_ack_timeout_sec:.1f} s; continuing.'
+        )
+        return 'timeout'
+
+    def _estop_state_cb(self, msg):
+        latched = bool(msg.data)
+        if latched and not self.estop_latched:
+            self.estop_latched = True
+            self.paused = True
+            self.freeze_arm()
+            self.get_logger().error('E-STOP LATCHED: arm trajectory frozen in place.')
+        elif not latched and self.estop_latched:
+            self.estop_latched = False
+            self.get_logger().warning('E-STOP UNLATCHED: mission commands re-enabled.')
+
+    def freeze_arm(self):
+        """Hold current joint positions immediately when E-stop triggers."""
+        if not all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
+            return
+        if self.arm_command_pub.get_subscription_count() == 0:
+            return
+        traj = JointTrajectory()
+        traj.joint_names = list(ARM_JOINT_NAMES)
+        pt = JointTrajectoryPoint()
+        pt.positions = [float(self.latest_arm_positions[j]) for j in ARM_JOINT_NAMES]
+        pt.time_from_start = rclpy.duration.Duration(seconds=0.1).to_msg()
+        traj.points = [pt]
+        self.arm_command_pub.publish(traj)
 
     def _mission_cmd_cb(self, msg):
         try:
@@ -129,75 +298,136 @@ class InspectionMission(Node):
         self.latest_thermal = msg
         self.thermal_time = self.get_clock().now()
 
-    def camera_state_callback(self, msg):
-        if CAMERA_JOINT not in msg.name:
-            return
+    def joint_state_callback(self, msg):
+        for idx, name in enumerate(msg.name):
+            if name in ARM_JOINT_LIMITS and idx < len(msg.position):
+                self.latest_arm_positions[name] = float(msg.position[idx])
 
-        index = msg.name.index(CAMERA_JOINT)
-
-        if index < len(msg.position):
-            self.latest_camera_pitch = float(msg.position[index])
-
-    def get_camera_pitch(self, timeout_sec=3.0):
+    def get_arm_positions(self, timeout_sec=3.0):
         start = time.monotonic()
 
         while time.monotonic() - start < timeout_sec:
-            if self.latest_camera_pitch is not None:
-                return self.latest_camera_pitch
-
+            if all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
+                return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
             time.sleep(0.05)
 
+        missing = [j for j in ARM_JOINT_NAMES if j not in self.latest_arm_positions]
         raise RuntimeError(
-            f'Joint state for {CAMERA_JOINT} is not available'
+            f'Joint states missing for: {", ".join(missing)}'
         )
 
-    def set_camera_pitch(self, pitch, timeout_sec=8.0):
-        if not CAMERA_MIN_PITCH <= pitch <= CAMERA_MAX_PITCH:
-            raise ValueError(
-                f'Camera pitch must be between '
-                f'{CAMERA_MIN_PITCH:.4f} and {CAMERA_MAX_PITCH:.4f} rad'
-            )
+    def set_arm_positions(self, target_positions, timeout_sec=8.0):
+        for joint_name in ARM_JOINT_NAMES:
+            val = float(target_positions[joint_name])
+            low, high = ARM_JOINT_LIMITS[joint_name]
+            if not (low <= val <= high):
+                raise ValueError(
+                    f'{joint_name} must be between {low:.4f} and {high:.4f} rad (got {val:.4f})'
+                )
+
+        # Skip trajectory command if already within tolerance
+        if all(
+            j in self.latest_arm_positions
+            and abs(self.latest_arm_positions[j] - target_positions[j]) <= CAMERA_TOLERANCE
+            for j in ARM_JOINT_NAMES
+        ):
+            return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
 
         start = time.monotonic()
-
         while (
-            self.camera_command_pub.get_subscription_count() == 0
+            self.arm_command_pub.get_subscription_count() == 0
             and time.monotonic() - start < 3.0
         ):
             time.sleep(0.05)
 
-        if self.camera_command_pub.get_subscription_count() == 0:
+        if self.arm_command_pub.get_subscription_count() == 0:
             raise RuntimeError(
                 f'No subscriber found on {CAMERA_CONTROLLER_TOPIC}'
             )
 
         trajectory = JointTrajectory()
-        trajectory.joint_names = [CAMERA_JOINT]
+        trajectory.joint_names = list(ARM_JOINT_NAMES)
 
         point = JointTrajectoryPoint()
-        point.positions = [pitch]
+        point.positions = [float(target_positions[j]) for j in ARM_JOINT_NAMES]
         point.time_from_start = rclpy.duration.Duration(
             seconds=CAMERA_COMMAND_DURATION
         ).to_msg()
 
         trajectory.points = [point]
-        self.camera_command_pub.publish(trajectory)
+        self.arm_moving = True
+        try:
+            self.arm_command_pub.publish(trajectory)
 
-        start = time.monotonic()
+            start = time.monotonic()
+            while time.monotonic() - start < timeout_sec:
+                if self.estop_latched:
+                    self.freeze_arm()
+                    raise RuntimeError('Arm motion aborted: E-STOP latched')
+                if all(
+                    j in self.latest_arm_positions
+                    and abs(self.latest_arm_positions[j] - target_positions[j]) <= CAMERA_TOLERANCE
+                    for j in ARM_JOINT_NAMES
+                ):
+                    return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
+                time.sleep(0.05)
 
-        while time.monotonic() - start < timeout_sec:
-            if (
-                self.latest_camera_pitch is not None
-                and abs(self.latest_camera_pitch - pitch) <= CAMERA_TOLERANCE
-            ):
-                return self.latest_camera_pitch
+            unreached = {
+                j: (round(target_positions[j], 4), round(self.latest_arm_positions.get(j, float('nan')), 4))
+                for j in ARM_JOINT_NAMES
+                if j not in self.latest_arm_positions
+                or abs(self.latest_arm_positions[j] - target_positions[j]) > CAMERA_TOLERANCE
+            }
+            raise RuntimeError(
+                f'Camera arm did not reach target within {timeout_sec:.1f} s: {unreached}'
+            )
+        finally:
+            self.arm_moving = False
 
-            time.sleep(0.05)
-
-        raise RuntimeError(
-            f'Camera stand did not reach target {pitch:.4f} rad '
-            f'within {timeout_sec:.1f} s'
+    def is_arm_stowed(self):
+        """Return True iff all 4 arm joints have feedback and sit within tolerance of 0.0 rad."""
+        if not all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
+            return False
+        return all(
+            abs(self.latest_arm_positions[j] - STOWED_ARM_POSE[j]) <= CAMERA_TOLERANCE
+            for j in ARM_JOINT_NAMES
         )
+
+    def get_arm_state(self):
+        """Return current arm_state for /mission/status: stowed | moving | deployed | unknown."""
+        if self.arm_moving:
+            return 'moving'
+        if not all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
+            return 'unknown'
+        if self.is_arm_stowed():
+            return 'stowed'
+        return 'deployed'
+
+    def set_arm_stowed(self, timeout_sec=None):
+        """Fold arm completely to 0.0 rad on all 4 joints (idle / navigate / docking / abort)."""
+        t_out = self.arm_timeout_sec if timeout_sec is None else timeout_sec
+        return self.set_arm_positions(STOWED_ARM_POSE, timeout_sec=t_out)
+
+    def ensure_stowed_before_navigate(self, timeout_sec=None):
+        """Hard interlock: verify arm is stowed at 0.0 rad before allowing any base navigation."""
+        if self.is_arm_stowed():
+            return
+        self.set_arm_stowed(timeout_sec=timeout_sec)
+        if not self.is_arm_stowed():
+            raise RuntimeError('Hard interlock: arm is NOT stowed at 0.0 rad; navigation blocked.')
+
+    def dwell_with_interrupt(self, dwell_sec):
+        """Wait dwell_sec at station after aiming while allowing immediate cancel/pause interrupt."""
+        if dwell_sec <= 0.0:
+            return None
+        start = time.monotonic()
+        while rclpy.ok() and (time.monotonic() - start) < dwell_sec:
+            with self.cmd_lock:
+                pending = (self.pending_cmd or '').lower()
+            if pending in ('cancel', 'pause', 'dock') or pending.startswith('goto:'):
+                return self.pop_command()
+            time.sleep(0.05)
+        return None
 
     def get_robot_pose(self, timeout_sec=3.0):
         start = time.monotonic()
@@ -325,8 +555,8 @@ class InspectionMission(Node):
         pose.pose.orientation.w = math.cos(yaw / 2.0)
 
         return pose
-    
-    def publish_mission_status(self, state, station, index, total):
+
+    def publish_mission_status(self, state, station, index, total, phase=None):
         completed_count = index + (1 if state == 'inspecting' else 0)
         progress = round((completed_count / total) * 100.0, 1) if total > 0 else 0.0
         if state == 'completed':
@@ -336,6 +566,8 @@ class InspectionMission(Node):
         msg = String()
         msg.data = json.dumps({
             'state': state,
+            'phase': phase or state.upper(),
+            'arm_state': self.get_arm_state(),
             'station': station,
             'index': index,
             'total': total,
@@ -346,13 +578,19 @@ class InspectionMission(Node):
     def publish_mission_waypoints(self, stations_dict):
         station_list = []
         for idx, (name, cfg) in enumerate(stations_dict.items()):
+            arm_targets = extract_station_arm_targets(cfg)
             station_list.append({
                 'index': idx,
                 'name': name,
                 'x': round(float(cfg.get('x', 0.0)), 3),
                 'y': round(float(cfg.get('y', 0.0)), 3),
                 'yaw': round(float(cfg.get('yaw', 0.0)), 3),
-                'camera_pitch': round(float(cfg.get('camera_pitch', 0.0)), 3),
+                'dwell': round(float(cfg.get('dwell', 2.0)), 2),
+                'camera_pitch': round(arm_targets['cam_stand_joint'], 3),
+                'shoulder_joint': round(arm_targets['shoulder_joint'], 3),
+                'elbow_joint': round(arm_targets['elbow_joint'], 3),
+                'cam_stand_joint': round(arm_targets['cam_stand_joint'], 3),
+                'cam_box_joint': round(arm_targets['cam_box_joint'], 3),
             })
         msg = String()
         msg.data = json.dumps({
@@ -402,19 +640,12 @@ def main():
 
     mission.publish_mission_waypoints(stations)
 
-    # --- Initial pose -------------------------------------------------------------
-    # BasicNavigator.waitUntilNav2Active() publishes its default initial pose (0, 0, 0)
-    # whenever no amcl_pose has been received yet. That silently moves the localization
-    # estimate to the map origin if the robot is somewhere else.
-    #   set_initial_pose:=true -> publish the pose given by initial_pose_x/y/yaw
-    #   otherwise              -> publish nothing; AMCL must already have its own pose
     if mission.get_parameter('set_initial_pose').value:
         init_x = float(mission.get_parameter('initial_pose_x').value)
         init_y = float(mission.get_parameter('initial_pose_y').value)
         init_yaw = float(mission.get_parameter('initial_pose_yaw').value)
 
         initial_pose = mission.make_pose(init_x, init_y, init_yaw)
-        # A zero stamp lets AMCL use its own (possibly simulated) clock.
         initial_pose.header.stamp = rclpy.time.Time().to_msg()
         navigator.setInitialPose(initial_pose)
 
@@ -423,8 +654,6 @@ def main():
             f'yaw={math.degrees(init_yaw):.2f} deg'
         )
     else:
-        # Public flag of BasicNavigator: pretend a pose was already received so that the
-        # default (0, 0, 0) pose is not published. The real pose is checked below.
         navigator.initial_pose_received = True
 
     navigator.waitUntilNav2Active()
@@ -476,9 +705,15 @@ def main():
             'target_x',
             'target_y',
             'target_yaw',
-            'camera_pitch',
-            'actual_camera_pitch',
-            'camera_pitch_error_rad',
+            'target_shoulder_joint',
+            'target_elbow_joint',
+            'target_cam_stand_joint',
+            'target_cam_box_joint',
+            'actual_shoulder_joint',
+            'actual_elbow_joint',
+            'actual_cam_stand_joint',
+            'actual_cam_box_joint',
+            'max_joint_error_rad',
             'actual_x',
             'actual_y',
             'actual_yaw',
@@ -487,15 +722,26 @@ def main():
             'yaw_error_deg',
             'navigation_result',
             'capture_result',
+            'ai_ack_result',
             'timestamp'
         ])
 
-        mission.get_logger().info('Setting camera stand to neutral at mission start')
-        mission.set_camera_pitch(0.0)
+        mission.get_logger().info('Ensuring 4-DOF arm starts in STOWED pose (0.0 rad)')
+        mission.set_arm_stowed()
+        mission.publish_ai_mode('standby')
 
         mission.get_logger().info(
             f'Starting inspection mission: {timestamp}'
         )
+
+        def _safe_stow(reason):
+            if mission.estop_latched:
+                mission.freeze_arm()
+                return
+            try:
+                mission.set_arm_stowed()
+            except Exception as exc:
+                mission.get_logger().warning(f'Could not stow arm ({reason}): {exc}')
 
         station_names = list(stations.keys())
         total_stations = len(station_names)
@@ -511,346 +757,525 @@ def main():
 
         if total_stations > 0:
             init_state = 'navigating' if mission.auto_start else 'idle'
-            mission.publish_mission_status(init_state, station_names[0], 0, total_stations)
+            init_phase = 'NAVIGATE' if mission.auto_start else 'IDLE'
+            mission.publish_mission_status(
+                init_state, station_names[0], 0, total_stations, phase=init_phase
+            )
             if not mission.auto_start:
                 mission.get_logger().info(
-                    'Mission daemon ready in IDLE state. Press Start / Go To Station / Dock on dashboard.'
+                    'Mission daemon ready in IDLE state (arm stowed at 0.0 rad).'
                 )
 
-        while rclpy.ok():
-            if idx >= total_stations:
-                if mission.auto_dock_on_complete and not dock_mode:
-                    mission.get_logger().info('Patrol complete; returning to Dock station.')
-                    dock_mode = True
-                    idx = 0
-                else:
-                    if not mission.daemon_mode:
-                        break
-                    idx = 0
+        try:
+            while rclpy.ok():
+                if mission.estop_latched:
                     mission.paused = True
-                    last_idle_since = time.monotonic()
-                    mission.publish_mission_status('docked', station_names[0], 0, total_stations)
-
-            cmd = mission.pop_command()
-            if cmd:
-                cl = cmd.lower()
-                if cl == 'pause':
-                    mission.paused = True
-                    mission.publish_mission_status('paused', station_names[idx], idx, total_stations)
-                elif cl == 'resume':
-                    mission.paused = False
-                elif cl == 'start':
-                    idx = 0
-                    single_goto_mode = False
-                    dock_mode = False
-                    mission.paused = False
-                    mission.get_logger().info('Full inspection patrol started via dashboard.')
-                elif cl == 'cancel':
-                    mission.paused = True
-                    single_goto_mode = False
-                    dock_mode = False
-                    idx = 0
-                    last_idle_since = time.monotonic()
-                    mission.publish_mission_status('idle', station_names[0], 0, total_stations)
-                elif cl == 'dock':
-                    single_goto_mode = False
-                    mission.paused = False
-                    dock_mode = True
-                elif cl.startswith('goto:'):
-                    target_st = cmd.split(':', 1)[1].strip()
-                    if target_st in stations:
-                        idx = station_names.index(target_st)
-                        dock_mode = False
-                        mission.paused = False
-                        single_goto_mode = True
-                    else:
-                        mission.get_logger().warning(f'Unknown goto station: {target_st}')
-
-            if mission.paused and not dock_mode:
-                if (
-                    mission.daemon_mode
-                    and mission.patrol_interval_sec > 0.0
-                    and (time.monotonic() - last_idle_since) >= mission.patrol_interval_sec
-                ):
-                    mission.get_logger().info(
-                        f'Scheduled patrol interval ({mission.patrol_interval_sec}s) reached; starting patrol.'
-                    )
-                    idx = 0
-                    single_goto_mode = False
-                    dock_mode = False
-                    mission.paused = False
-                else:
                     time.sleep(0.1)
                     continue
+                if idx >= total_stations:
+                    if mission.auto_dock_on_complete and not dock_mode:
+                        mission.get_logger().info('Patrol complete; returning to Dock station.')
+                        dock_mode = True
+                        idx = 0
+                    else:
+                        if not mission.daemon_mode:
+                            break
+                        idx = 0
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status(
+                            'docked', station_names[0], 0, total_stations, phase='DOCKED'
+                        )
 
-            if dock_mode:
-                mission.publish_mission_status('docking', 'dock', idx, total_stations)
-                approach_dist = float(mission.get_parameter('dock_approach_dist').value)
-                rev_speed = abs(float(mission.get_parameter('dock_reverse_speed').value))
-                pre_x = dock_x + approach_dist * math.cos(dock_yaw)
-                pre_y = dock_y + approach_dist * math.sin(dock_yaw)
-                mission.get_logger().info(
-                    f'Stage 1 Docking: navigating & aligning outside dock at ({pre_x:.2f}, {pre_y:.2f}, {math.degrees(dock_yaw):.1f} deg)'
-                )
-                goal = mission.make_pose(pre_x, pre_y, dock_yaw)
+                cmd = mission.pop_command()
+                if cmd:
+                    cl = cmd.lower()
+                    if cl == 'pause':
+                        mission.paused = True
+                        _safe_stow('pause')
+                        mission.publish_mission_status(
+                            'paused', station_names[idx], idx, total_stations, phase='PAUSED'
+                        )
+                    elif cl == 'resume':
+                        mission.paused = False
+                    elif cl == 'start':
+                        idx = 0
+                        single_goto_mode = False
+                        dock_mode = False
+                        mission.paused = False
+                        mission.get_logger().info('Full inspection patrol started via dashboard.')
+                    elif cl == 'cancel':
+                        mission.paused = True
+                        single_goto_mode = False
+                        dock_mode = False
+                        idx = 0
+                        last_idle_since = time.monotonic()
+                        mission.publish_ai_mode('standby')
+                        _safe_stow('cancel')
+                        mission.publish_mission_status(
+                            'idle', station_names[0], 0, total_stations, phase='IDLE'
+                        )
+                    elif cl == 'dock':
+                        single_goto_mode = False
+                        mission.paused = False
+                        dock_mode = True
+                    elif cl.startswith('goto:'):
+                        target_st = cmd.split(':', 1)[1].strip()
+                        if target_st in stations:
+                            idx = station_names.index(target_st)
+                            dock_mode = False
+                            mission.paused = False
+                            single_goto_mode = True
+                        else:
+                            mission.get_logger().warning(f'Unknown goto station: {target_st}')
+
+                if mission.paused and not dock_mode:
+                    if (
+                        mission.daemon_mode
+                        and mission.patrol_interval_sec > 0.0
+                        and (time.monotonic() - last_idle_since) >= mission.patrol_interval_sec
+                    ):
+                        mission.get_logger().info(
+                            f'Scheduled patrol interval ({mission.patrol_interval_sec}s) reached; starting patrol.'
+                        )
+                        idx = 0
+                        single_goto_mode = False
+                        dock_mode = False
+                        mission.paused = False
+                    else:
+                        time.sleep(0.1)
+                        continue
+
+                if dock_mode:
+                    mission.publish_ai_mode('standby', 'dock', idx)
+                    try:
+                        mission.get_logger().info('Hard interlock check: stowing 4-DOF arm before docking')
+                        mission.ensure_stowed_before_navigate()
+                    except Exception as exc:
+                        mission.get_logger().error(f'Docking blocked by stow interlock: {exc}')
+                        dock_mode = False
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status(
+                            'idle', station_names[0], 0, total_stations, phase='IDLE'
+                        )
+                        continue
+
+                    mission.publish_mission_status('docking', 'dock', idx, total_stations, phase='DOCKING')
+                    approach_dist = float(mission.get_parameter('dock_approach_dist').value)
+                    rev_speed = abs(float(mission.get_parameter('dock_reverse_speed').value))
+                    pre_x = dock_x + approach_dist * math.cos(dock_yaw)
+                    pre_y = dock_y + approach_dist * math.sin(dock_yaw)
+                    mission.get_logger().info(
+                        f'Stage 1 Docking: navigating & aligning outside dock at ({pre_x:.2f}, {pre_y:.2f}, {math.degrees(dock_yaw):.1f} deg)'
+                    )
+                    goal = mission.make_pose(pre_x, pre_y, dock_yaw)
+                    navigator.goToPose(goal)
+                    dock_nav_start = time.monotonic()
+                    interrupted_dock = False
+                    while not navigator.isTaskComplete():
+                        if (time.monotonic() - dock_nav_start) > mission.nav_timeout_sec:
+                            navigator.cancelTask()
+                            mission.get_logger().error('Pre-dock navigation timed out.')
+                            break
+                        c = mission.pop_command()
+                        if c:
+                            cl = c.lower()
+                            if cl == 'pause':
+                                navigator.cancelTask()
+                                mission.paused = True
+                                _safe_stow('dock_pause')
+                                mission.publish_mission_status('paused', 'dock', idx, total_stations, phase='PAUSED')
+                                interrupted_dock = True
+                                break
+                            elif cl == 'cancel':
+                                navigator.cancelTask()
+                                mission.paused = True
+                                dock_mode = False
+                                last_idle_since = time.monotonic()
+                                _safe_stow('dock_cancel')
+                                mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                                interrupted_dock = True
+                                break
+                            elif cl == 'start':
+                                navigator.cancelTask()
+                                dock_mode = False
+                                idx = 0
+                                mission.paused = False
+                                interrupted_dock = True
+                                break
+                            elif cl.startswith('goto:'):
+                                target_st = c.split(':', 1)[1].strip()
+                                if target_st in stations:
+                                    navigator.cancelTask()
+                                    dock_mode = False
+                                    idx = station_names.index(target_st)
+                                    single_goto_mode = True
+                                    mission.paused = False
+                                    interrupted_dock = True
+                                    break
+                        time.sleep(0.1)
+                    if interrupted_dock:
+                        continue
+                    if navigator.getResult() != TaskResult.SUCCEEDED:
+                        mission.get_logger().warning('Pre-dock staging failed; returning to idle.')
+                        dock_mode = False
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                        continue
+
+                    mission.get_logger().info(
+                        f'Stage 2 Docking: reversing straight into dock ({dock_x:.2f}, {dock_y:.2f})'
+                    )
+                    rev_ok = False
+                    max_rev_sec = (approach_dist / max(rev_speed, 0.05)) + 4.0
+                    rev_start = time.monotonic()
+                    stop_twist = Twist()
+                    while rclpy.ok() and (time.monotonic() - rev_start) < max_rev_sec:
+                        c = mission.pop_command()
+                        if c:
+                            cl = c.lower()
+                            if cl in ('pause', 'cancel'):
+                                mission.cmd_vel_pub.publish(stop_twist)
+                                mission.paused = True
+                                _safe_stow('reverse_dock_abort')
+                                if cl == 'cancel':
+                                    dock_mode = False
+                                    last_idle_since = time.monotonic()
+                                    mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                                else:
+                                    mission.publish_mission_status('paused', 'dock', idx, total_stations, phase='PAUSED')
+                                interrupted_dock = True
+                                break
+                        try:
+                            cur_x, cur_y, _ = mission.get_robot_pose()
+                            rem_dist = math.hypot(dock_x - cur_x, dock_y - cur_y)
+                            if rem_dist <= 0.06:
+                                rev_ok = True
+                                break
+                        except Exception:
+                            pass
+                        twist = Twist()
+                        twist.linear.x = -rev_speed
+                        mission.cmd_vel_pub.publish(twist)
+                        time.sleep(0.05)
+
+                    mission.cmd_vel_pub.publish(stop_twist)
+                    if interrupted_dock:
+                        continue
+                    mission.get_logger().info(
+                        'Robot docked in reverse successfully.' if rev_ok else 'Reverse dock completed (timeout/settled).'
+                    )
+                    dock_mode = False
+                    if not mission.daemon_mode:
+                        break
+                    mission.paused = True
+                    last_idle_since = time.monotonic()
+                    mission.publish_mission_status('docked', 'dock', 0, total_stations, phase='DOCKED')
+                    continue
+
+                station_name = station_names[idx]
+                station = stations[station_name]
+                target_x = float(station['x'])
+                target_y = float(station['y'])
+                target_yaw = float(station['yaw'])
+                dwell_sec = float(station.get('dwell', 2.0))
+                arm_targets = extract_station_arm_targets(station)
+
+                # --- STATE 1: NAVIGATE (Arm in PATROL pose + external AI floor/safety scan) ---
+                mission.publish_ai_mode('patrol_scan', station_name, idx)
+                try:
+                    mission.set_arm_positions(PATROL_ARM_POSE, timeout_sec=mission.arm_timeout_sec)
+                except Exception as exc:
+                    mission.get_logger().error(f'{station_name}: navigation blocked, arm could not reach PATROL pose: {exc}')
+                    mission.publish_mission_status('failed', station_name, idx, total_stations, phase='FAILED')
+                    writer.writerow([
+                        station_name, target_x, target_y, target_yaw,
+                        arm_targets['shoulder_joint'], arm_targets['elbow_joint'],
+                        arm_targets['cam_stand_joint'], arm_targets['cam_box_joint'],
+                        '', '', '', '', '',
+                        '', '', '', '', '', '',
+                        f'interlock_blocked: {exc}', 'not_attempted', 'skipped', datetime.now().isoformat()
+                    ])
+                    csv_file.flush()
+                    if single_goto_mode:
+                        single_goto_mode = False
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
+                    else:
+                        idx += 1
+                    continue
+
+                mission.publish_mission_status('navigating', station_name, idx, total_stations, phase='NAVIGATE')
+                mission.get_logger().info(f'{station_name} [NAVIGATE]: arm in PATROL pose, driving to goal')
+                goal = mission.make_pose(target_x, target_y, target_yaw)
                 navigator.goToPose(goal)
-                interrupted_dock = False
+                nav_start = time.monotonic()
+                nav_timed_out = False
+                interrupted = False
+
                 while not navigator.isTaskComplete():
+                    if (time.monotonic() - nav_start) > mission.nav_timeout_sec:
+                        navigator.cancelTask()
+                        nav_timed_out = True
+                        mission.get_logger().error(
+                            f'{station_name} [NAVIGATE]: timed out after {mission.nav_timeout_sec:.1f} s'
+                        )
+                        break
                     c = mission.pop_command()
                     if c:
                         cl = c.lower()
                         if cl == 'pause':
                             navigator.cancelTask()
                             mission.paused = True
-                            mission.publish_mission_status('paused', 'dock', idx, total_stations)
-                            interrupted_dock = True
+                            _safe_stow('nav_pause')
+                            mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
+                            interrupted = True
                             break
                         elif cl == 'cancel':
                             navigator.cancelTask()
                             mission.paused = True
-                            dock_mode = False
-                            last_idle_since = time.monotonic()
-                            mission.publish_mission_status('idle', station_names[0], 0, total_stations)
-                            interrupted_dock = True
-                            break
-                        elif cl == 'start':
-                            navigator.cancelTask()
-                            dock_mode = False
+                            single_goto_mode = False
                             idx = 0
-                            mission.paused = False
-                            interrupted_dock = True
+                            last_idle_since = time.monotonic()
+                            mission.publish_ai_mode('standby')
+                            _safe_stow('nav_cancel')
+                            mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                            interrupted = True
+                            break
+                        elif cl == 'dock':
+                            navigator.cancelTask()
+                            single_goto_mode = False
+                            dock_mode = True
+                            interrupted = True
                             break
                         elif cl.startswith('goto:'):
                             target_st = c.split(':', 1)[1].strip()
                             if target_st in stations:
                                 navigator.cancelTask()
-                                dock_mode = False
                                 idx = station_names.index(target_st)
                                 single_goto_mode = True
-                                mission.paused = False
-                                interrupted_dock = True
+                                interrupted = True
                                 break
                     time.sleep(0.1)
-                if interrupted_dock:
-                    continue
-                if navigator.getResult() != TaskResult.SUCCEEDED:
-                    mission.get_logger().warning('Pre-dock staging failed; returning to idle.')
-                    dock_mode = False
-                    mission.paused = True
-                    last_idle_since = time.monotonic()
-                    mission.publish_mission_status('idle', station_names[0], 0, total_stations)
+
+                if interrupted:
                     continue
 
-                # Stage 2: Straight reverse into dock box without turning inside tight clearance
-                mission.get_logger().info(
-                    f'Stage 2 Docking: reversing straight into dock ({dock_x:.2f}, {dock_y:.2f})'
-                )
-                rev_ok = False
-                max_rev_sec = (approach_dist / max(rev_speed, 0.05)) + 4.0
-                rev_start = time.monotonic()
-                stop_twist = Twist()
-                while rclpy.ok() and (time.monotonic() - rev_start) < max_rev_sec:
-                    c = mission.pop_command()
-                    if c:
-                        cl = c.lower()
-                        if cl in ('pause', 'cancel'):
-                            mission.cmd_vel_pub.publish(stop_twist)
-                            mission.paused = True
-                            if cl == 'cancel':
-                                dock_mode = False
-                                last_idle_since = time.monotonic()
-                                mission.publish_mission_status('idle', station_names[0], 0, total_stations)
-                            else:
-                                mission.publish_mission_status('paused', 'dock', idx, total_stations)
-                            interrupted_dock = True
-                            break
-                    try:
-                        cur_x, cur_y, _ = mission.get_robot_pose()
-                        rem_dist = math.hypot(dock_x - cur_x, dock_y - cur_y)
-                        if rem_dist <= 0.06:
-                            rev_ok = True
-                            break
-                    except Exception:
-                        pass
-                    twist = Twist()
-                    twist.linear.x = -rev_speed
-                    mission.cmd_vel_pub.publish(twist)
-                    time.sleep(0.05)
+                result = navigator.getResult()
 
-                mission.cmd_vel_pub.publish(stop_twist)
-                if interrupted_dock:
-                    continue
-                mission.get_logger().info(
-                    'Robot docked in reverse successfully.' if rev_ok else 'Reverse dock completed (timeout/settled).'
-                )
-                dock_mode = False
-                if not mission.daemon_mode:
-                    break
-                mission.paused = True
-                last_idle_since = time.monotonic()
-                mission.publish_mission_status('docked', 'dock', 0, total_stations)
-                continue
-
-            station_name = station_names[idx]
-            station = stations[station_name]
-            mission.publish_mission_status('navigating', station_name, idx, total_stations)
-            target_x = float(station['x'])
-            target_y = float(station['y'])
-            target_yaw = float(station['yaw'])
-            camera_pitch = float(station.get('camera_pitch', 0.0))
-
-            mission.get_logger().info(f'Navigating to {station_name}')
-            goal = mission.make_pose(target_x, target_y, target_yaw)
-            navigator.goToPose(goal)
-            interrupted = False
-
-            while not navigator.isTaskComplete():
-                c = mission.pop_command()
-                if c:
-                    cl = c.lower()
-                    if cl == 'pause':
-                        navigator.cancelTask()
+                if nav_timed_out or result != TaskResult.SUCCEEDED:
+                    fail_reason = 'TIMEOUT' if nav_timed_out else str(result)
+                    mission.get_logger().error(f'{station_name} [NAVIGATE]: failed ({fail_reason})')
+                    _safe_stow('nav_failed')
+                    mission.publish_mission_status('failed', station_name, idx, total_stations, phase='FAILED')
+                    writer.writerow([
+                        station_name, target_x, target_y, target_yaw,
+                        arm_targets['shoulder_joint'], arm_targets['elbow_joint'],
+                        arm_targets['cam_stand_joint'], arm_targets['cam_box_joint'],
+                        '', '', '', '', '',
+                        '', '', '', '', '', '',
+                        fail_reason, 'not_attempted', 'skipped', datetime.now().isoformat()
+                    ])
+                    csv_file.flush()
+                    if single_goto_mode:
+                        single_goto_mode = False
                         mission.paused = True
-                        mission.publish_mission_status('paused', station_name, idx, total_stations)
-                        interrupted = True
-                        break
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
+                    else:
+                        idx += 1
+                    continue
+
+                # --- STATE 2: ARRIVED ---
+                mission.get_logger().info(f'{station_name} [ARRIVED]: base settled at station')
+                mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='ARRIVED')
+
+                try:
+                    actual_x, actual_y, actual_yaw = mission.get_robot_pose()
+                    position_error_m, yaw_error_rad, yaw_error_deg = mission.calculate_pose_error(
+                        target_x, target_y, target_yaw, actual_x, actual_y, actual_yaw
+                    )
+                    mission.get_logger().info(
+                        f'{station_name} [ARRIVED]: '
+                        f'target=({target_x:.3f}, {target_y:.3f}, {math.degrees(target_yaw):.2f} deg), '
+                        f'actual=({actual_x:.3f}, {actual_y:.3f}, {math.degrees(actual_yaw):.2f} deg), '
+                        f'position_error={position_error_m:.3f} m, yaw_error={yaw_error_deg:.2f} deg'
+                    )
+                except Exception as exc:
+                    mission.get_logger().warning(f'Could not read actual pose: {exc}')
+                    actual_x = actual_y = actual_yaw = ''
+                    position_error_m = yaw_error_rad = yaw_error_deg = ''
+
+                # --- STATE 3: DEPLOY ---
+                mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='DEPLOY')
+                try:
+                    if mission.is_arm_stowed():
+                        mission.get_logger().info(f'{station_name} [DEPLOY]: arm folded, lifting above chassis')
+                        mission.set_arm_positions(DEPLOY_ARM_POSE, timeout_sec=mission.arm_timeout_sec)
+                    else:
+                        mission.get_logger().info(f'{station_name} [DEPLOY]: arm already raised (PATROL pose), skipping deploy detour')
+                except Exception as exc:
+                    mission.get_logger().error(f'{station_name} [DEPLOY]: failed: {exc}; stowing arm')
+                    _safe_stow('deploy_failed')
+                    writer.writerow([
+                        station_name, target_x, target_y, target_yaw,
+                        arm_targets['shoulder_joint'], arm_targets['elbow_joint'],
+                        arm_targets['cam_stand_joint'], arm_targets['cam_box_joint'],
+                        '', '', '', '', '',
+                        actual_x, actual_y, actual_yaw, position_error_m, yaw_error_rad, yaw_error_deg,
+                        'SUCCEEDED', f'deploy_failed: {exc}', 'skipped', datetime.now().isoformat()
+                    ])
+                    csv_file.flush()
+                    if single_goto_mode:
+                        single_goto_mode = False
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
+                    else:
+                        idx += 1
+                    continue
+
+                # --- STATE 4: AIM (+ dwell settle) ---
+                mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='AIM')
+                try:
+                    formatted_targets = ', '.join(
+                        f'{j}={math.degrees(arm_targets[j]):.1f} deg' for j in ARM_JOINT_NAMES
+                    )
+                    mission.get_logger().info(
+                        f'{station_name} [AIM]: moving arm to ({formatted_targets}), dwell={dwell_sec:.2f} s'
+                    )
+                    actual_arm = mission.set_arm_positions(arm_targets, timeout_sec=mission.arm_timeout_sec)
+                    max_joint_err = max(
+                        abs(actual_arm[j] - arm_targets[j]) for j in ARM_JOINT_NAMES
+                    )
+                    mission.get_logger().info(
+                        f'{station_name} [AIM]: settled (max_error={math.degrees(max_joint_err):.2f} deg), dwelling {dwell_sec:.2f} s'
+                    )
+                except Exception as exc:
+                    mission.get_logger().error(f'{station_name} [AIM]: failed: {exc}; stowing arm')
+                    _safe_stow('aim_failed')
+                    writer.writerow([
+                        station_name, target_x, target_y, target_yaw,
+                        arm_targets['shoulder_joint'], arm_targets['elbow_joint'],
+                        arm_targets['cam_stand_joint'], arm_targets['cam_box_joint'],
+                        '', '', '', '', '',
+                        actual_x, actual_y, actual_yaw, position_error_m, yaw_error_rad, yaw_error_deg,
+                        'SUCCEEDED', f'aim_failed: {exc}', 'skipped', datetime.now().isoformat()
+                    ])
+                    csv_file.flush()
+                    if single_goto_mode:
+                        single_goto_mode = False
+                        mission.paused = True
+                        last_idle_since = time.monotonic()
+                        mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
+                    else:
+                        idx += 1
+                    continue
+
+                dwell_interrupt = mission.dwell_with_interrupt(dwell_sec)
+                if dwell_interrupt:
+                    cl = dwell_interrupt.lower()
+                    _safe_stow(f'dwell_{cl}')
+                    if cl == 'pause':
+                        mission.paused = True
+                        mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
                     elif cl == 'cancel':
-                        navigator.cancelTask()
                         mission.paused = True
                         single_goto_mode = False
                         idx = 0
                         last_idle_since = time.monotonic()
-                        mission.publish_mission_status('idle', station_names[0], 0, total_stations)
-                        interrupted = True
-                        break
+                        mission.publish_ai_mode('standby')
+                        mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                     elif cl == 'dock':
-                        navigator.cancelTask()
                         single_goto_mode = False
                         dock_mode = True
-                        interrupted = True
-                        break
                     elif cl.startswith('goto:'):
-                        target_st = c.split(':', 1)[1].strip()
+                        target_st = dwell_interrupt.split(':', 1)[1].strip()
                         if target_st in stations:
-                            navigator.cancelTask()
                             idx = station_names.index(target_st)
                             single_goto_mode = True
-                            interrupted = True
-                            break
-                time.sleep(0.1)
+                    continue
 
-            if interrupted:
-                continue
+                # --- STATE 5: CAPTURE ---
+                mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='CAPTURE')
+                with mission.ai_ack_lock:
+                    mission.ai_ack_received = False
+                    mission.ai_ack_station = ''
+                mission.publish_ai_mode('high_fps_inspect', station_name, idx)
 
-            result = navigator.getResult()
+                capture_ok = mission.wait_for_images(timeout_sec=5.0)
+                if capture_ok:
+                    capture_result, capture_error = mission.save_images(output_dir, station_name)
+                    if capture_result:
+                        capture_status = 'saved'
+                        mission.get_logger().info(
+                            f'{station_name} [CAPTURE]: ' + ('RGB + thermal saved' if mission.use_thermal else 'RGB saved')
+                        )
+                    else:
+                        capture_status = f'failed: {capture_error}'
+                        mission.get_logger().error(f'{station_name} [CAPTURE]: failed: {capture_error}')
+                else:
+                    capture_status = 'timeout'
+                    mission.get_logger().error(f'{station_name} [CAPTURE]: image capture timeout')
 
-            if result != TaskResult.SUCCEEDED:
-                mission.get_logger().error(f'{station_name}: navigation failed')
-                mission.publish_mission_status('failed', station_name, idx, total_stations)
+                ai_ack_status = mission.wait_for_ai_server_ack(station_name)
+                mission.publish_ai_mode('standby', station_name, idx)
+
+                # --- STATE 6: RETURN TO PATROL (stow only when a single goto ends in IDLE) ---
+                if single_goto_mode:
+                    mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='STOW')
+                else:
+                    mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='PATROL')
+                try:
+                    if single_goto_mode:
+                        mission.get_logger().info(f'{station_name} [STOW]: single goto done, folding arm to 0.0 rad')
+                        mission.set_arm_stowed()
+                    else:
+                        mission.get_logger().info(f'{station_name} [PATROL]: raising arm back to PATROL pose for next leg')
+                        mission.set_arm_positions(PATROL_ARM_POSE, timeout_sec=mission.arm_timeout_sec)
+                except Exception as exc:
+                    mission.get_logger().error(f'{station_name} [STATE 6]: arm move failed: {exc}')
+
+                # --- STATE 7: NEXT ---
+                mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='NEXT')
                 writer.writerow([
-                    station_name, target_x, target_y, target_yaw, camera_pitch,
-                    '', '', '', '', '', '', '', '',
-                    str(result), 'not_attempted', datetime.now().isoformat()
+                    station_name, target_x, target_y, target_yaw,
+                    arm_targets['shoulder_joint'], arm_targets['elbow_joint'],
+                    arm_targets['cam_stand_joint'], arm_targets['cam_box_joint'],
+                    actual_arm['shoulder_joint'], actual_arm['elbow_joint'],
+                    actual_arm['cam_stand_joint'], actual_arm['cam_box_joint'],
+                    max_joint_err,
+                    actual_x, actual_y, actual_yaw, position_error_m, yaw_error_rad, yaw_error_deg,
+                    'SUCCEEDED', capture_status, ai_ack_status, datetime.now().isoformat()
                 ])
                 csv_file.flush()
+
                 if single_goto_mode:
                     single_goto_mode = False
                     mission.paused = True
                     last_idle_since = time.monotonic()
-                    mission.publish_mission_status('idle', station_name, idx, total_stations)
+                    mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                 else:
                     idx += 1
-                continue
-
-            mission.get_logger().info(f'{station_name}: navigation succeeded')
-            mission.publish_mission_status('inspecting', station_name, idx, total_stations)
-
+        except KeyboardInterrupt:
+            mission.get_logger().info('Mission interrupted; stowing arm before shutdown.')
+        finally:
             try:
-                mission.get_logger().info(
-                    f'{station_name}: setting camera pitch to '
-                    f'{camera_pitch:.6f} rad ({math.degrees(camera_pitch):.2f} deg)'
-                )
-                actual_camera_pitch = mission.set_camera_pitch(camera_pitch)
-                camera_pitch_error_rad = abs(actual_camera_pitch - camera_pitch)
-                mission.get_logger().info(
-                    f'{station_name}: camera pitch reached '
-                    f'{actual_camera_pitch:.6f} rad ({math.degrees(actual_camera_pitch):.2f} deg), '
-                    f'error={math.degrees(camera_pitch_error_rad):.2f} deg'
-                )
+                mission.get_logger().info('Ensuring 4-DOF camera arm is STOWED (0.0 rad) on exit/abort')
+                mission.publish_ai_mode('standby')
+                mission.set_arm_stowed()
             except Exception as exc:
-                mission.get_logger().error(f'{station_name}: camera stand failed: {exc}')
-                writer.writerow([
-                    station_name, target_x, target_y, target_yaw, camera_pitch,
-                    '', '', '', '', '', '', '', '',
-                    'SUCCEEDED', f'camera_stand_failed: {exc}', datetime.now().isoformat()
-                ])
-                csv_file.flush()
-                if single_goto_mode:
-                    single_goto_mode = False
-                    mission.paused = True
-                    last_idle_since = time.monotonic()
-                    mission.publish_mission_status('idle', station_name, idx, total_stations)
-                else:
-                    idx += 1
-                continue
-
-            try:
-                actual_x, actual_y, actual_yaw = mission.get_robot_pose()
-                position_error_m, yaw_error_rad, yaw_error_deg = mission.calculate_pose_error(
-                    target_x, target_y, target_yaw, actual_x, actual_y, actual_yaw
-                )
-                mission.get_logger().info(
-                    f'{station_name}: '
-                    f'target=({target_x:.3f}, {target_y:.3f}, {math.degrees(target_yaw):.2f} deg), '
-                    f'actual=({actual_x:.3f}, {actual_y:.3f}, {math.degrees(actual_yaw):.2f} deg), '
-                    f'position_error={position_error_m:.3f} m, yaw_error={yaw_error_deg:.2f} deg'
-                )
-            except Exception as exc:
-                mission.get_logger().warning(f'Could not read actual pose: {exc}')
-                actual_x = actual_y = actual_yaw = ''
-                position_error_m = yaw_error_rad = yaw_error_deg = ''
-
-            capture_ok = mission.wait_for_images(timeout_sec=5.0)
-            if capture_ok:
-                capture_result, capture_error = mission.save_images(output_dir, station_name)
-                if capture_result:
-                    capture_status = 'saved'
-                    mission.get_logger().info(
-                        f'{station_name}: ' + ('RGB + thermal saved' if mission.use_thermal else 'RGB saved')
-                    )
-                else:
-                    capture_status = f'failed: {capture_error}'
-                    mission.get_logger().error(f'{station_name}: capture failed: {capture_error}')
-            else:
-                capture_status = 'timeout'
-                mission.get_logger().error(f'{station_name}: image capture timeout')
-
-            writer.writerow([
-                station_name, target_x, target_y, target_yaw, camera_pitch,
-                actual_camera_pitch, camera_pitch_error_rad,
-                actual_x, actual_y, actual_yaw, position_error_m, yaw_error_rad, yaw_error_deg,
-                'SUCCEEDED', capture_status, datetime.now().isoformat()
-            ])
-            csv_file.flush()
-
-            if single_goto_mode:
-                single_goto_mode = False
-                mission.paused = True
-                last_idle_since = time.monotonic()
-                mission.publish_mission_status('idle', station_name, idx, total_stations)
-            else:
-                idx += 1
-
-    try:
-        mission.get_logger().info('Returning camera stand to neutral at mission end')
-        mission.set_camera_pitch(0.0)
-    except Exception as exc:
-        mission.get_logger().error(f'Failed to return camera stand to neutral: {exc}')
+                mission.get_logger().error(f'Failed to stow camera arm on exit/abort: {exc}')
 
     mission.get_logger().info(f'Inspection mission finished. Results: {output_dir}')
 
     if total_stations > 0:
-        mission.publish_mission_status('completed', station_names[-1], total_stations - 1, total_stations)
+        mission.publish_mission_status(
+            'completed', station_names[-1], total_stations - 1, total_stations, phase='COMPLETED'
+        )
 
     mission.destroy_node()
     if rclpy.ok():

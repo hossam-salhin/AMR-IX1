@@ -72,12 +72,22 @@ Uses TF `map -> base_footprint` (`"source": "tf"`, `"frame": "map"`). Falls back
 
 ### 4.3 `amr_ix1/ix1/telemetry/joints` (QoS 0, 10 Hz)
 
-Maps `cam_stand_joint` pitch (radians) and the 4 skid-steer wheel positions (rad) and velocities (rad/s).
+Maps the 4-DOF arm joints (`shoulder`, `elbow`, `wrist`, `cam_box_angle` in radians) and the 4 skid-steer wheel positions (rad) and velocities (rad/s). Legacy `cam_stand.pitch` is retained for backward compatibility.
 
 ```json
 {
   "v": 1,
   "ts": 1795742105.224,
+  "arm": {
+    "shoulder": 0.0,
+    "elbow": 0.0,
+    "wrist": 0.0,
+    "cam_box_angle": 0.0
+  },
+  "shoulder": 0.0,
+  "elbow": 0.0,
+  "wrist": 0.0,
+  "cam_box_angle": 0.0,
   "cam_stand": {
     "pitch": 0.0
   },
@@ -108,17 +118,21 @@ Aggregates `/gas/ch4` (ppm) and `/battery_state` (voltage in V, percentage `0.0â
 
 ### 4.5 `amr_ix1/ix1/mission/status` (QoS 1, Retained)
 
-`state` is one of `"idle"`, `"navigating"`, `"inspecting"`, `"completed"`, or `"failed"`.
+- `state`: one of `"idle"`, `"navigating"`, `"inspecting"`, `"paused"`, `"docking"`, `"docked"`, `"completed"`, or `"failed"`.
+- `phase`: fine-grained mission state machine step (`IDLE`, `NAVIGATE`, `ARRIVED`, `DEPLOY`, `AIM`, `CAPTURE`, `STOW`, `NEXT`, `PAUSED`, `DOCKING`, `DOCKED`, `COMPLETED`, `FAILED`).
+- `arm_state`: current 4-DOF arm posture (`"stowed"`, `"moving"`, `"deployed"`, or `"unknown"`).
 
 ```json
 {
   "v": 1,
   "ts": 1795743031.102,
   "state": "navigating",
+  "phase": "NAVIGATE",
+  "arm_state": "stowed",
   "station": "store_1",
   "index": 5,
-  "total": 8,
-  "progress": 62.5
+  "total": 10,
+  "progress": 50.0
 }
 
 ```
@@ -132,14 +146,21 @@ Ordered list of inspection stations in the `map` frame.
   "v": 1,
   "ts": 1795743030.345,
   "frame": "map",
-  "total": 8,
+  "total": 10,
   "stations": [
     {
       "index": 0,
       "name": "electric_1",
-      "x": 22.97,
-      "y": -11.306,
-      "yaw": -1.54,
+      "x": 22.855,
+      "y": -11.275,
+      "yaw": -1.547,
+      "arm": {
+        "shoulder": -0.25,
+        "elbow": 0.654,
+        "wrist": 1.047
+      },
+      "cam_box_angle": -0.08,
+      "dwell": 2.0,
       "camera_pitch": 0.0
     }
   ]

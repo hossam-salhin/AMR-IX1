@@ -103,7 +103,7 @@ class EstopGateNode(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = EstopGateNode()  # أو اسم الكلاس الموجود عندك في الملف
+    node = EstopGateNode()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

@@ -25,6 +25,7 @@ services:
       - "1880:1880"
     volumes:
       - ./node-red/settings.js:/data/settings.js:ro
+      - ./node-red/public:/data/public:ro
       - nodered_data:/data
 
 volumes:

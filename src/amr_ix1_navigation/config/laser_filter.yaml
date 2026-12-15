@@ -1,0 +1,14 @@
+scan_to_scan_filter_chain:
+  ros__parameters:
+    filter1:
+      name: robot_arm_box_filter
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: base_link
+        min_x: -0.31
+        max_x: 0.46
+        min_y: -0.25
+        max_y: 0.25
+        min_z: -0.20
+        max_z: 0.80
+        invert: false
