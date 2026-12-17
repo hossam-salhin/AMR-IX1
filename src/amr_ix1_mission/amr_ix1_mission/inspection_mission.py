@@ -873,10 +873,12 @@ def main():
                     navigator.goToPose(goal)
                     dock_nav_start = time.monotonic()
                     interrupted_dock = False
+                    dock_nav_timed_out = False
                     while not navigator.isTaskComplete():
                         if (time.monotonic() - dock_nav_start) > mission.nav_timeout_sec:
                             navigator.cancelTask()
                             mission.get_logger().error('Pre-dock navigation timed out.')
+                            dock_nav_timed_out = True
                             break
                         c = mission.pop_command()
                         if c:
@@ -917,7 +919,7 @@ def main():
                         time.sleep(0.1)
                     if interrupted_dock:
                         continue
-                    if navigator.getResult() != TaskResult.SUCCEEDED:
+                    if dock_nav_timed_out or navigator.getResult() != TaskResult.SUCCEEDED:
                         mission.get_logger().warning('Pre-dock staging failed; returning to idle.')
                         dock_mode = False
                         mission.paused = True

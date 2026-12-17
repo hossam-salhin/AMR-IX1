@@ -72,7 +72,7 @@ Uses TF `map -> base_footprint` (`"source": "tf"`, `"frame": "map"`). Falls back
 
 ### 4.3 `amr_ix1/ix1/telemetry/joints` (QoS 0, 10 Hz)
 
-Maps the 4-DOF arm joints (`shoulder`, `elbow`, `wrist`, `cam_box_angle` in radians) and the 4 skid-steer wheel positions (rad) and velocities (rad/s). Legacy `cam_stand.pitch` is retained for backward compatibility.
+Maps the 4-DOF arm joints (`shoulder`, `elbow`, `wrist`, `cam_box_angle` in radians) and the 4 skid-steer wheel positions (rad) and velocities (rad/s).
 
 ```json
 {
@@ -83,13 +83,6 @@ Maps the 4-DOF arm joints (`shoulder`, `elbow`, `wrist`, `cam_box_angle` in radi
     "elbow": 0.0,
     "wrist": 0.0,
     "cam_box_angle": 0.0
-  },
-  "shoulder": 0.0,
-  "elbow": 0.0,
-  "wrist": 0.0,
-  "cam_box_angle": 0.0,
-  "cam_stand": {
-    "pitch": 0.0
   },
   "wheels": {
     "F_R_W_joint": { "pos": 178.8278, "vel": 2.178 },
