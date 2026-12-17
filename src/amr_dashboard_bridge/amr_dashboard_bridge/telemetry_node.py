@@ -564,11 +564,6 @@ class AMRTelemetryBridge(Node):
             "v": 1,
             "ts": self._now_ts(),
             "arm": arm,
-            "shoulder": arm["shoulder"],
-            "elbow": arm["elbow"],
-            "wrist": arm["wrist"],
-            "cam_box_angle": arm["cam_box_angle"],
-            "cam_stand": {"pitch": self.cam_pitch},
             "wheels": self.wheels,
         }
         self.mqtt_client.publish(f"{self.base_topic}/telemetry/joints", json.dumps(payload), qos=0)
