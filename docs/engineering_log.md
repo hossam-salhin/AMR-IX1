@@ -2608,3 +2608,32 @@ Following the completion of the Phase 3 dashboard supervisory control and alert 
 ### Build and Runtime Verification
 - Built the full ROS 2 workspace (`colcon build --symlink-install`) and verified clean Xacro expansion.
 - Verified end-to-end simulation execution in Ignition Gazebo Fortress + Nav2 + `amr_dashboard_bridge` + Node-RED: confirmed stowed `0.0 rad` startup across Gazebo/RViz/3D Twin, clean `PATROL_ARM_POSE` transit without costmap self-detection, live 4-DOF arm articulation in the 3D Digital Twin, E-STOP trajectory freeze/unlatch, and two-stage reverse docking with stow interlock.
+
+
+## Session 26 — Phase 0 Close-Out: Verification, Docking Timeout Fix, Interface Freeze & Hardware Sizing
+**Date:** 2026-12-17  
+**Context & Continuity:**  
+Following the completion of Phase R (4-DOF arm URDF revision, LiDAR box filtering, Schema v2 waypoints, and 3D STL Digital Twin) in Session 25, this session executes **Phase 0 Close-Out** on branch `phase-0-closeout` (merged into `main` with tag `phase-0-done`). The goal is to freeze interfaces, verify the complete simulation stack end-to-end before physical hardware bringup (24 Jan 2027 deadline), remove duplicate MQTT schema fields, and measure compute load for target Raspberry Pi sizing.
+
+### Changes
+- **`src/amr_ix1_gazebo`:**
+  - `config/controllers.yaml` (`2080acf`): Tuned `wheel_separation_multiplier` to `1.2372`.
+- **`src/amr_ix1_mission`:**
+  - `amr_ix1_mission/inspection_mission.py` (`66a50ce`): Added explicit `dock_nav_timed_out` guard so a Stage 1 pre-dock navigation timeout aborts cleanly to `idle` instead of falling through to Stage 2 reverse docking with an unaligned heading.
+- **`src/amr_dashboard_bridge` & `docs/`:**
+  - `amr_dashboard_bridge/telemetry_node.py`: Removed redundant top-level arm fields (`shoulder`, `elbow`, `wrist`, `cam_box_angle`) and legacy `cam_stand.pitch` from `telemetry/joints`, retaining only `v`, `ts`, `arm`, and `wheels`.
+  - `docs/mqtt_contract.md`: Synced section `4.3 amr_ix1/ix1/telemetry/joints` with the cleaned JSON schema.
+  - `docs/reports/phase-0.md`: Added the formal Phase 0 close-out handoff report containing all test outputs, measurements, and known follow-up items.
+
+### Build and Runtime Verification
+- **Full Hands-Off Simulated Mission (10/10 Stations — PASS):** Executed end-to-end patrol (`PATROL` -> `ARRIVED` -> `AIM` with `2.00 s` dwell -> `CAPTURE` RGB+thermal -> `PATROL`) across all 10 stations via `cmd/mission` (`{"v": 1, "ts": ..., "command": "start"}`), with position errors between `0.017 m` (`store_1`) and `0.190 m` (`pump_1`), yaw errors between `0.06 deg` (`pump_2`) and `2.68 deg` (`work_station_point`), and max arm errors between `1.00–1.14 deg`. Hard `0.0 rad` stow interlock verified before docking.
+- **LiDAR Filter & Local Costmap:** Verified `/lidar_filtered` publishing at **~3.8–4.2 Hz** and confirmed `local_costmap` (`line 121`), `global_costmap` (`line 152`), and `amcl` (`line 239`) in `nav2_params.yaml` all subscribe to `/lidar_filtered`. Measured `lethal_cells_within_0.65m=66` (`100x100`, `0.050 m/cell`), visually confirmed in Gazebo as a physical pillar directly beside the robot.
+- **MQTT Telemetry & Cleaned Schema:** Verified live arm angle transitions on `amr_ix1/ix1/telemetry/joints` and `arm_state: "stowed"` on `amr_ix1/ix1/mission/status`. Confirmed cleaned JSON payload after Step 5a: `{"v": 1, "ts": ..., "arm": {...}, "wheels": {...}}`.
+- **3D Digital Twin & E-Stop/Dock:** Confirmed `3D Twin (13/13 STL) | S:-0.25 E:0.65 W:1.05 C:-0.08 | rx:47 st:10 pts:2` with `ONLINE` link and reload recovery. Verified `/estop/state` (`false` -> `true` -> `false`), arm trajectory freeze/unlatch, hard stow interlock on `dock`, and successful Stage 1 -> Stage 2 reverse docking (`Reverse dock completed (timeout/settled).`).
+- **Pi-Bound Compute Sizing (Gazebo/RViz/Docker excluded):** Total measured on x86_64 laptop = **324.4% CPU**, **971.9 MB RAM** (top consumers: `nav2_container` 92.1% / 234.4 MB, `inspection_mission` 72.3% / 176.0 MB, `telemetry_node` 61.9% / 75.5 MB, `alert_node` 55.7% / 129.5 MB). Selected **Raspberry Pi 5 (8 GB + Active Cooler)** running **Ubuntu Server 24.04 LTS (headless)** with **ROS 2 Humble in Docker (`ubuntu:22.04`)**, noting that Ubuntu 22.04 LTS is not officially supported bare-metal on Pi 5. (Alternative: Pi 4 4/8 GB on bare-metal Ubuntu 22.04.5 LTS with reduced Python timer rates.)
+
+### Limitations & Remaining Work (Next Phase: Hardware Bringup)
+- Dynamic LiDAR filtering toggle: keep `/lidar_filtered` active only when the arm is raised, and use full 360-degree `/scan` when `stowed (0.0 rad)` to improve reverse docking accuracy.
+- Profile and reduce timer/loop CPU usage in `inspection_mission`, `telemetry_node`, and `alert_node` prior to on-robot deployment.
+- Physical hardware E-stop must use a hardwired NC latching mushroom switch and ESP32 watchdog timer (software/MQTT E-stop is simulation-only).
+- `inspection_mission.py` uses wall-clock `time.monotonic()` for `nav_timeout_sec`; consider ROS clock or headless Gazebo for automated sim runs.
