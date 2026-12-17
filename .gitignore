@@ -79,3 +79,5 @@ dashboard/docs/
 *.before_*
 *.pre_*
 *.orig
+
+repo_dump.txt
