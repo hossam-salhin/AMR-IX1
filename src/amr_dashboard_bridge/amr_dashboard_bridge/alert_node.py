@@ -114,6 +114,31 @@ class AlertEngineNode(Node):
 
         self.comms_loss_sec = float(self.get_parameter("comms_loss_sec").value)
 
+        # AI Gateway alert parameters (Phase 4)
+        self.declare_parameter("ai_enabled", True)
+        self.declare_parameter("ai_result_topic", "/ai/result")
+        self.declare_parameter("ai_status_topic", "/ai/status")
+        self.declare_parameter("ai_ppe_min_conf", 0.5)
+        self.declare_parameter("ai_leak_min_conf", 0.5)
+        self.declare_parameter("ai_gauge_min_conf", 0.5)
+        self.declare_parameter("ai_patrol_clear_count", 3)
+        self.declare_parameter("ai_down_debounce_sec", 5.0)
+
+        self.ai_enabled = bool(self.get_parameter("ai_enabled").value)
+        ai_result_topic = str(self.get_parameter("ai_result_topic").value)
+        ai_status_topic = str(self.get_parameter("ai_status_topic").value)
+        self.ai_ppe_min_conf = float(self.get_parameter("ai_ppe_min_conf").value)
+        self.ai_leak_min_conf = float(self.get_parameter("ai_leak_min_conf").value)
+        self.ai_gauge_min_conf = float(self.get_parameter("ai_gauge_min_conf").value)
+        self.ai_patrol_clear_count = max(1, int(self.get_parameter("ai_patrol_clear_count").value))
+        self.ai_down_debounce_sec = max(0.0, float(self.get_parameter("ai_down_debounce_sec").value))
+
+        self.ai_status_seen: bool = False
+        self.ai_server_reachable: bool = False
+        self.ai_server_status: str = "unknown"
+        self.ai_ppe_clean_streak: int = 0
+        self.ai_leak_clean_streak: int = 0
+
         self.bridge = CvBridge()
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
@@ -138,6 +163,7 @@ class AlertEngineNode(Node):
             "ch4_critical": None,
             "low_battery": None,
             "localization_lost": None,
+            "ai_server_unreachable": None,
         }
         self.active_alerts: Dict[str, Dict[str, Any]] = {}
 
@@ -205,6 +231,16 @@ class AlertEngineNode(Node):
                 qos_sensor,
             )
 
+        if self.ai_enabled:
+            qos_ai_status = QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            )
+            self.create_subscription(String, ai_result_topic, self._ai_result_cb, qos_reliable)
+            self.create_subscription(String, ai_status_topic, self._ai_status_cb, qos_ai_status)
+
         self.create_timer(0.5, self._evaluate_rules)
         self.get_logger().info(
             f"AlertEngineNode started (use_thermal={self.use_thermal}, evidence_dir={self.evidence_dir})"
@@ -245,6 +281,124 @@ class AlertEngineNode(Node):
 
     def _thermal_cb(self, msg: Image):
         self.latest_thermal_msg = msg
+
+    def _ai_status_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        self.ai_status_seen = True
+        self.ai_server_reachable = bool(data.get("server_reachable", False))
+        self.ai_server_status = str(data.get("server_status", "unknown"))
+
+    def _ai_result_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+
+        kind = str(data.get("kind", "")).strip().lower()
+        resp = data.get("response") if isinstance(data.get("response"), dict) else {}
+
+        if kind == "patrol":
+            if not data.get("ok"):
+                return
+            ev = resp.get("evidence") if isinstance(resp.get("evidence"), dict) else {}
+            ev_path = str(ev.get("path", "")) if ev.get("saved") else ""
+
+            ppe = resp.get("ppe") if isinstance(resp.get("ppe"), dict) else {}
+            people = ppe.get("people") if isinstance(ppe.get("people"), list) else []
+            violators = []
+            for person in people:
+                if not isinstance(person, dict):
+                    continue
+                conf = person.get("conf")
+                if not isinstance(conf, (int, float)) or isinstance(conf, bool) or float(conf) < self.ai_ppe_min_conf:
+                    continue
+                if (person.get("helmet") is False or person.get("vest") is False) and person.get("compliant") is False:
+                    violators.append(person)
+
+            if violators:
+                self.ai_ppe_clean_streak = 0
+                self._raise_or_update(
+                    rule_key="ppe_violation",
+                    severity="warning",
+                    value=float(len(violators)),
+                    threshold=1.0,
+                    unit="person",
+                    message=f"PPE violation detected: {len(violators)} non-compliant person(s)",
+                    evidence_path=ev_path,
+                )
+            else:
+                self.ai_ppe_clean_streak += 1
+                if self.ai_ppe_clean_streak >= self.ai_patrol_clear_count:
+                    self._clear_rule("ppe_violation")
+
+            leak = resp.get("leak") if isinstance(resp.get("leak"), dict) else {}
+            regions = leak.get("regions") if isinstance(leak.get("regions"), list) else []
+            valid_regions = [
+                r for r in regions
+                if isinstance(r, dict)
+                and isinstance(r.get("conf"), (int, float))
+                and not isinstance(r.get("conf"), bool)
+                and float(r["conf"]) >= self.ai_leak_min_conf
+            ]
+            if leak.get("detected") and valid_regions:
+                self.ai_leak_clean_streak = 0
+                max_conf = max(float(r["conf"]) for r in valid_regions)
+                types_str = ", ".join(sorted({str(r.get("type", "unknown")) for r in valid_regions}))
+                self._raise_or_update(
+                    rule_key="leak_detected",
+                    severity="critical",
+                    value=max_conf,
+                    threshold=self.ai_leak_min_conf,
+                    unit="conf",
+                    message=f"Leak detected ({types_str}): {len(valid_regions)} region(s), max conf {max_conf:.2f}",
+                    evidence_path=ev_path,
+                )
+            else:
+                self.ai_leak_clean_streak += 1
+                if self.ai_leak_clean_streak >= self.ai_patrol_clear_count:
+                    self._clear_rule("leak_detected")
+            return
+
+        if kind == "gauge":
+            station = str(data.get("station", "")).strip()
+            rule_key = f"gauge_read_failed_{station}" if station else "gauge_read_failed"
+            ok = bool(data.get("ok", False))
+            ai_status = str(data.get("ai_status", "error")).strip().lower()
+            conf_raw = resp.get("confidence")
+            conf = float(conf_raw) if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool) else 0.0
+            quality = str(resp.get("image_quality", "")).strip()
+            err_code = str(data.get("error_code", "")).strip()
+
+            if ok and ai_status == "ok" and conf >= self.ai_gauge_min_conf:
+                self._clear_rule(rule_key)
+                return
+
+            if ok and ai_status == "ok":
+                reason = f"low_confidence (conf={conf:.2f})"
+            elif err_code:
+                reason = f"{ai_status} ({err_code})"
+            else:
+                reason = ai_status
+            if quality and quality != "ok":
+                reason += f", quality={quality}"
+            label = station or "unknown"
+            self._raise_or_update(
+                rule_key=rule_key,
+                severity="warning",
+                value=conf,
+                threshold=self.ai_gauge_min_conf,
+                unit="conf",
+                message=f"Gauge read failed at {label}: {reason}",
+                station=station,
+                per_event=True,
+            )
 
     def _bridge_status_cb(self, msg: Bool):
         now = time.time()
@@ -520,6 +674,27 @@ class AlertEngineNode(Node):
                 )
         elif self.bridge_connected:
             self._clear_rule("comms_loss")
+
+        # 5. AI Server Unreachable / Unhealthy
+        if self.ai_enabled and self.ai_status_seen and self.ai_server_status != "unknown":
+            ai_bad = (not self.ai_server_reachable) or (self.ai_server_status != "ok")
+            ai_ok = self.ai_server_reachable and (self.ai_server_status == "ok")
+            msg = (
+                "AI server unreachable"
+                if not self.ai_server_reachable
+                else f"AI server unhealthy: {self.ai_server_status}"
+            )
+            self._evaluate_debounced(
+                rule_key="ai_server_unreachable",
+                cond_on=ai_bad,
+                cond_off=ai_ok,
+                debounce_sec=self.ai_down_debounce_sec,
+                severity="warning",
+                value=0.0 if not self.ai_server_reachable else 1.0,
+                threshold=1.0,
+                unit="state",
+                message=msg,
+            )
 
 
 def main(args=None):
