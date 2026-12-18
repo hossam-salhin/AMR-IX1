@@ -20,8 +20,9 @@ from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
 
 VALID_GAUGE_STATUSES = {"ok", "low_confidence", "not_found", "bad_image"}
-GAUGE_COMMANDS = {"gauge", "read_gauge", "capture", "inspect"}
-IDLE_COMMANDS = {"idle", "stop", "stow", "pause"}
+PATROL_COMMANDS = {"patrol", "patrol_scan"}
+GAUGE_COMMANDS = {"gauge", "read_gauge", "capture", "inspect", "high_fps_inspect"}
+IDLE_COMMANDS = {"idle", "stop", "stow", "pause", "standby"}
 RETRYABLE_ERROR_CODES = {"TIMEOUT", "CONNECTION_ERROR", "HTTP_5XX", "INVALID_JSON", "INVALID_SCHEMA"}
 
 
@@ -281,7 +282,7 @@ class VisionGatewayNode(Node):
         if not cmd:
             return
 
-        if cmd == "patrol":
+        if cmd in PATROL_COMMANDS:
             with self._state_lock:
                 self._mode = "patrol"
             self.get_logger().info("Switched vision_gateway mode -> patrol")
