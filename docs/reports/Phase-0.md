@@ -105,3 +105,43 @@ Gazebo, RViz, and Docker/Node-RED were excluded from the measurement:
 2. **CPU Optimization:** Profile timer/loop rates in `inspection_mission`, `telemetry_node`, and `alert_node` before real-robot deployment.
 3. **Hardware E-Stop Mandate:** Software/MQTT E-stop is **not** safety-rated; real hardware must use a physical NC latching mushroom switch and ESP32 watchdog timer (`< 150–250 ms`).
 4. **Sim-Time Timeout:** `inspection_mission.py` uses `time.monotonic()` (wall-clock) for `nav_timeout_sec`; consider ROS clock (`get_clock().now()`) or running Gazebo headless during automated sim tests.
+
+---
+
+## 5. Addendum — Reviewer Close-Out Items (`phase-0-docs`)
+
+### 5.1 Added Frozen Deliverables
+- **`docs/interfaces.md` (v1):** Consolidates the AI Services HTTP API (Section 4 proposal), the low-level serial protocol skeleton (Section 3.1, marked *to be filled by the hardware teammate*), and the live MQTT Contract v1 (cleaned `telemetry/joints` without duplicates or `cam_stand.pitch`).
+- **`docs/naming.md` (v1):** Documents URDF vs. MQTT joint mappings (`cam_stand_joint` -> `arm.wrist`, `cam_box_joint` -> `arm.cam_box_angle`, wheel keys `F_R_W_joint` / `F_L_W_joint` / `B_R_W_joint` / `B_L_W_joint`), TF frames, ROS 2 / MQTT topics, and planned real-hardware device paths.
+
+### 5.2 Step 3a — Odometry Verification (`wheel_radius: 0.09725`, `wheel_separation_multiplier: 1.2372`)
+Simulation-only calibration values (the physical robot will be calibrated independently in Phase 7):
+```text
+TEST 1 (1m straight): odom=1.0350 m | gazebo=1.0350 m | err=+0.00 cm (+0.00%)
+TEST 2 (360 deg spin): odom=360.28 deg | gazebo=355.04 deg | err=+5.23 deg | center_drift=2.36 cm
+
+```
+
+### 5.3 Step 3c — Open-Space Costmap Re-Verification (Arm Raised in `PATROL`)
+
+Re-ran the local costmap check with the robot parked in open space (> 1 m from any wall/pillar) and the 4-DOF arm raised to `PATROL_ARM_POSE` (`[-0.25, 0.654, 1.047, -0.08]`):
+
+```text
+OPEN_SPACE_COSTMAP size=100x100 res=0.050m | lethal_cells_within_0.65m=0
+
+```
+
+**Result:** **PASS** — no phantom obstacles from the raised arm.
+
+### 5.4 Static LiDAR Filter Box vs. Chassis Dimensions
+
+From `src/amr_ix1_description/urdf/amr_ix1_dimensions.xacro` (`base_box_x = 0.7135 m`, `base_box_cx = 0.07445 m`, `base_box_y = 0.5893 m`):
+
+* **Chassis front / rear:** `+0.4312 m` / `-0.2823 m`
+* **Filter box (`laser_filter.yaml`):** `x: [-0.31, 0.46]`, `y: [-0.25, 0.25]`, `z: [-0.20, 0.80]`, `box_frame: base_link`, `invert: false`
+* **Clearance note:** The box matches the Nav2 footprint (`[-0.31, 0.46]`) rather than the bare chassis, extending **~2.9 cm** ahead of the chassis front and **~2.8 cm** behind the rear. It is currently static and active even when the arm is stowed.
+
+### 5.5 Deferred Items
+
+* **Docking timeout root cause & ROS clock:** Deferred to Phase 6 (together with switching `nav_timeout_sec` from wall-clock `time.monotonic()` to ROS time).
+* **Physical robot calibration (`wheel_separation_multiplier` & `udev` symlinks):** Deferred to Phase 7.
