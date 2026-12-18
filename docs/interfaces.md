@@ -1,0 +1,312 @@
+# AMR-IX1 Interfaces Specification (v1)
+
+**Status:** Frozen v1 (Phase 0 Close-Out)  
+**Robot ID:** `ix1`  
+**Stack:** ROS 2 Humble, Ignition Gazebo Fortress, Nav2, SLAM Toolbox, AMCL, Mosquitto, Node-RED / FlowFuse Dashboard 2.0  
+
+---
+
+## 1. AI Services HTTP API (v1 Proposal)
+
+*Source: AI Services Brief — Section 4. Freeze as v1 and change only by adding fields.*
+
+### 1.1 General Rules
+- **Base URL:** `http://<host>:8000` (all paths start with `/v1/`, except `/health`).
+- **Authentication:** Header `X-API-Key: <key>` on every call except `/health`.
+- **Request Format:** `multipart/form-data` containing image file(s) plus a `meta` field holding a JSON string.
+- **Response Format:** JSON, echoing `request_id` sent by the robot, and including `model_versions` and `inference_ms`.
+- **Timeouts:**
+  - Patrol analysis: **3 seconds** max.
+  - Gauge reading: **8 seconds** max.
+  - On timeout, the robot treats the call as failed and retries or raises a `"cannot read"` alert.
+- **Error Format:** Standard HTTP status code with body:
+```json
+{"error": {"code": "MODEL_NOT_LOADED", "message": "..."}}
+
+```
+
+### 1.2 `GET /health`
+
+No `X-API-Key` required.
+
+```json
+{
+  "status": "ok",
+  "uptime_s": 3600,
+  "models": {
+    "ppe":   {"loaded": true, "version": "1.0.0"},
+    "leak":  {"loaded": true, "version": "0.3.1"},
+    "gauge": {"loaded": true, "version": "0.2.0"}
+  }
+}
+
+```
+
+### 1.3 `POST /v1/analyze/patrol`
+
+Single image frame; runs PPE and leak detection.
+
+**`meta` JSON field example:**
+
+```json
+{"request_id": "c1f2...", "robot_id": "ix1", "ts": 1797353144.9, "mission_id": "m-0042", "station": null, "mode": "patrol"}
+
+```
+
+**Response example** (bounding boxes are pixel coordinates `[x1, y1, x2, y2]`):
+
+```json
+{
+  "v": 1,
+  "request_id": "c1f2...",
+  "model_versions": {"ppe": "1.0.0", "leak": "0.3.1"},
+  "inference_ms": 142,
+  "image_size": [640, 480],
+  "ppe": {
+    "people": [{"bbox": [120, 80, 260, 470], "conf": 0.91, "helmet": true, "vest": false, "compliant": false}],
+    "violation": true
+  },
+  "leak": {
+    "detected": false,
+    "regions": []
+  },
+  "evidence": {"saved": true, "path": "evidence/2026-12-20/c1f2.jpg"}
+}
+
+```
+
+* **Leak `regions` items:** `{"bbox": [...], "conf": 0.8, "type": "oil"}` where `type` is `oil`, `water`, or `unknown`.
+* **Unknown PPE attributes:** Use `null` for `helmet` or `vest` when occluded or too far, and do **not** mark such a person as non-compliant.
+
+### 1.4 `POST /v1/read/gauge`
+
+Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with every request (no server-side gauge database). Angles are measured clockwise from 12 o'clock.
+
+**`meta` JSON field example:**
+
+```json
+{
+  "request_id": "a77b...",
+  "robot_id": "ix1",
+  "ts": 1797353190.2,
+  "mission_id": "m-0042",
+  "station": "pressure_3",
+  "mode": "station",
+  "gauge": {
+    "gauge_id": "PG-03",
+    "type": "analog_dial",
+    "min_angle_deg": -135,
+    "max_angle_deg": 135,
+    "min_value": 0,
+    "max_value": 10,
+    "unit": "bar"
+  }
+}
+
+```
+
+**Response example:**
+
+```json
+{
+  "v": 1,
+  "request_id": "a77b...",
+  "status": "ok",
+  "value": 6.2,
+  "unit": "bar",
+  "confidence": 0.93,
+  "needle_angle_deg": 97.4,
+  "gauge_bbox": [410, 210, 790, 590],
+  "image_size": [1280, 720],
+  "per_image": [{"value": 6.2, "conf": 0.95}, {"value": 6.1, "conf": 0.91}],
+  "image_quality": "ok",
+  "model_versions": {"gauge": "0.2.0"},
+  "inference_ms": 610
+}
+
+```
+
+* **`status`:** `ok` | `low_confidence` | `not_found` | `bad_image`
+* **`image_quality` (optional):** `ok` | `blurry` | `glare` | `dark`
+
+---
+
+## 2. Low-Level Serial Protocol Skeleton (Pi <-> ESP32 <-> Motor Boards)
+
+> **Status: to be filled by the hardware teammate.**
+> *Source: Robot Build and Bring-up Brief — Section 3.1.*
+
+### 2.1 Link Configuration
+
+* **Pi <-> ESP32:** Port: `TBD` (`/dev/...`) | Baud rate: `TBD` | Framing: `TBD` (e.g., 8N1) | Byte order: `TBD` | Start/End markers: `TBD` | Checksum/CRC: `TBD`
+* **ESP32 <-> Front Motor Board:** `TBD`
+* **ESP32 <-> Rear Motor Board:** `TBD`
+
+### 2.2 Commands (Pi -> ESP32)
+
+* Speed units & scaling (rpm, ticks/s, or normalized): `TBD`
+* Allowed range: `TBD`
+* Behavior for out-of-range values: `TBD`
+
+### 2.3 Feedback (ESP32 -> Pi)
+
+* Measured wheel speed per wheel (units, scaling, rate): `TBD`
+* Hall / position counts (units, scaling, rate): `TBD`
+* Battery voltage & current (units, scaling, rate): `TBD`
+* Board temperature (units, scaling, rate): `TBD`
+* Fault flags (bitmask definitions): `TBD`
+
+### 2.4 Motor Mapping & Sign Convention
+
+* Front board wheels (Left / Right): `TBD`
+* Rear board wheels (Left / Right): `TBD`
+* Sign convention for forward motion: `TBD`
+* Reversed-mounted wheels (if any): `TBD`
+
+### 2.5 Command Watchdog
+
+* Timeout `N` ms (target: **200–500 ms**): `TBD`
+* Action when no command arrives for `N` ms: motors **stop** (`TBD` coast vs brake).
+
+### 2.6 Limits
+
+* Max speed: `TBD`
+* Max acceleration: `TBD`
+* Current limits: `TBD`
+* Braking behavior: `TBD`
+
+### 2.7 Version Handshake
+
+* Version command / response reporting ESP32 firmware version and protocol version (so ROS 2 software can refuse a mismatch): `TBD`
+
+### 2.8 Byte Capture Examples & Firmware Reference
+
+* Speed command example (hex): `TBD`
+* Feedback frame example (hex): `TBD`
+* Firmware repository / commit link: `TBD`
+
+---
+
+## 3. MQTT Contract v1 (Matches Implemented Code)
+
+* **Broker:** Mosquitto TCP `localhost:1883` / WebSockets `localhost:9001` (`allow_anonymous false`).
+* **Credentials:** `bridge_user` (ROS 2 bridge) and `dashboard_user` (Node-RED / CLI).
+* **Base topic:** `amr_ix1/<robot_id>/` (default `robot_id = ix1`).
+* **Envelope:** UTF-8 JSON with `"v": 1` and `"ts"` (Unix epoch float seconds).
+
+### 3.1 Topic Table
+
+| Subtopic | QoS | Retain | Rate / Trigger | ROS 2 Source / Target |
+| --- | --- | --- | --- | --- |
+| `status` | 1 | Yes | On connect / LWT | Bridge lifecycle (`"online"` / `"offline"`) |
+| `telemetry/pose` | 0 | No | 10 Hz | `/tf` (`map -> base_footprint`), fallback `/diff_drive_controller/odom` |
+| `telemetry/joints` | 0 | No | 10 Hz | `/joint_states` |
+| `telemetry/sensors` | 0 | No | 2 Hz | `/gas/ch4`, `/battery_state` |
+| `mission/status` | 1 | Yes | On change | `/mission/status` |
+| `mission/waypoints` | 1 | Yes | On start / update | `/mission/waypoints` |
+| `mission/path` | 0 | No | On change | `/plan` (downsampled <= 120 pts) |
+| `events/alerts` | 1 | No | On event | `/events/alerts` |
+| `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
+| `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
+| `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
+| `cmd/alerts/ack` | 1 | No | On command | `/alerts/ack` |
+
+### 3.2 `amr_ix1/ix1/telemetry/joints` (Cleaned Schema)
+
+Duplicate top-level arm fields and legacy `cam_stand.pitch` were removed in Phase 0 Step 5a.
+
+```json
+{
+  "v": 1,
+  "ts": 1797485354.902,
+  "arm": {
+    "shoulder": 0.0,
+    "elbow": 0.0,
+    "wrist": 0.0,
+    "cam_box_angle": 0.0
+  },
+  "wheels": {
+    "F_R_W_joint": { "pos": 0.0, "vel": 0.0 },
+    "B_R_W_joint": { "pos": 0.0, "vel": 0.0 },
+    "F_L_W_joint": { "pos": 0.0, "vel": 0.0 },
+    "B_L_W_joint": { "pos": 0.0, "vel": 0.0 }
+  }
+}
+
+```
+
+### 3.3 `amr_ix1/ix1/mission/status`
+
+* **`state`:** `"idle"` | `"navigating"` | `"inspecting"` | `"paused"` | `"docking"` | `"docked"` | `"completed"` | `"failed"`
+* **`phase`:** `IDLE` | `NAVIGATE` | `ARRIVED` | `DEPLOY` | `AIM` | `CAPTURE` | `STOW` | `NEXT` | `PAUSED` | `DOCKING` | `DOCKED` | `COMPLETED` | `FAILED`
+* **`arm_state`:** `"stowed"` | `"moving"` | `"deployed"` | `"unknown"`
+
+```json
+{
+  "v": 1,
+  "ts": 1795743031.102,
+  "state": "navigating",
+  "phase": "NAVIGATE",
+  "arm_state": "stowed",
+  "station": "store_1",
+  "index": 5,
+  "total": 10,
+  "progress": 50.0
+}
+
+```
+
+### 3.4 `amr_ix1/ix1/telemetry/pose`
+
+```json
+{
+  "v": 1,
+  "ts": 1795742105.224,
+  "frame": "map",
+  "x": 19.243,
+  "y": -10.792,
+  "yaw": -0.709,
+  "vx": 0.3,
+  "wz": 0.111,
+  "source": "tf"
+}
+
+```
+
+### 3.5 `amr_ix1/ix1/telemetry/sensors`
+
+```json
+{
+  "v": 1,
+  "ts": 1795742105.224,
+  "ch4_ppm": 17.6,
+  "battery_pct": 97.8,
+  "battery_v": 41.8
+}
+
+```
+
+### 3.6 `amr_ix1/ix1/mission/waypoints` (Schema v2)
+
+```json
+{
+  "v": 1,
+  "ts": 1795743030.345,
+  "frame": "map",
+  "total": 10,
+  "stations": [
+    {
+      "index": 0,
+      "name": "electric_1",
+      "x": 22.855,
+      "y": -11.275,
+      "yaw": -1.547,
+      "arm": { "shoulder": -0.25, "elbow": 0.654, "wrist": 1.047 },
+      "cam_box_angle": -0.08,
+      "dwell": 2.0,
+      "camera_pitch": 0.0
+    }
+  ]
+}
+
+```
