@@ -454,6 +454,7 @@ class InspectionMission(Node):
                 )
 
                 return x, y, yaw
+            time.sleep(0.05)
 
         raise RuntimeError(
             'TF map -> base_footprint not available within timeout'
