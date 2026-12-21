@@ -28,5 +28,17 @@ services:
       - ./node-red/public:/data/public:ro
       - nodered_data:/data
 
+  ai-stub:
+    build: ../ai_server_stub
+    container_name: amr_ix1_ai_stub
+    profiles: ["ai-stub"]
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - AI_STUB_MODE=${AI_STUB_MODE:-ok}
+      - AI_STUB_API_KEY=${AI_STUB_API_KEY:-}
+      - AI_STUB_SLOW_DELAY_SEC=${AI_STUB_SLOW_DELAY_SEC:-10.0}
+
 volumes:
   nodered_data:

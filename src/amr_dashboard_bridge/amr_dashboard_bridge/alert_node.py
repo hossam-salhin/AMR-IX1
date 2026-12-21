@@ -125,6 +125,8 @@ class AlertEngineNode(Node):
         self.declare_parameter("ai_status_topic", "/ai/status")
         self.declare_parameter("ai_ppe_min_conf", 0.5)
         self.declare_parameter("ai_leak_min_conf", 0.5)
+        self.declare_parameter("ai_patrol_trigger_count", 2)
+        self.declare_parameter("ai_alert_cooldown_sec", 15.0)
         self.declare_parameter("ai_gauge_min_conf", 0.5)
         self.declare_parameter("ai_patrol_clear_count", 3)
         self.declare_parameter("ai_down_debounce_sec", 5.0)
@@ -141,6 +143,11 @@ class AlertEngineNode(Node):
         self.ai_status_seen: bool = False
         self.ai_server_reachable: bool = False
         self.ai_server_status: str = "unknown"
+        self.ai_patrol_trigger_count = max(1, int(self.get_parameter("ai_patrol_trigger_count").value))
+        self.ai_alert_cooldown_sec = max(0.0, float(self.get_parameter("ai_alert_cooldown_sec").value))
+        self.ai_ppe_hit_streak: int = 0
+        self.ai_leak_hit_streak: int = 0
+        self.ai_last_raised_mono: Dict[str, float] = {}
         self.ai_ppe_clean_streak: int = 0
         self.ai_leak_clean_streak: int = 0
 
@@ -365,16 +372,25 @@ class AlertEngineNode(Node):
 
             if violators:
                 self.ai_ppe_clean_streak = 0
-                self._raise_or_update(
-                    rule_key="ppe_violation",
-                    severity="warning",
-                    value=float(len(violators)),
-                    threshold=1.0,
-                    unit="person",
-                    message=f"PPE violation detected: {len(violators)} non-compliant person(s)",
-                    evidence_path=ev_path,
+                self.ai_ppe_hit_streak += 1
+                now_m = time.monotonic()
+                in_cooldown = (
+                    not bool(self.active_alerts.get("ppe_violation", {}).get("active", False))
+                    and (now_m - self.ai_last_raised_mono.get("ppe_violation", -1e9)) < self.ai_alert_cooldown_sec
                 )
+                if self.ai_ppe_hit_streak >= self.ai_patrol_trigger_count and not in_cooldown:
+                    self.ai_last_raised_mono["ppe_violation"] = now_m
+                    self._raise_or_update(
+                        rule_key="ppe_violation",
+                        severity="warning",
+                        value=float(len(violators)),
+                        threshold=1.0,
+                        unit="person",
+                        message=f"PPE violation detected: {len(violators)} non-compliant person(s)",
+                        evidence_path=ev_path,
+                    )
             else:
+                self.ai_ppe_hit_streak = 0
                 self.ai_ppe_clean_streak += 1
                 if self.ai_ppe_clean_streak >= self.ai_patrol_clear_count:
                     self._clear_rule("ppe_violation")
@@ -390,18 +406,27 @@ class AlertEngineNode(Node):
             ]
             if leak.get("detected") and valid_regions:
                 self.ai_leak_clean_streak = 0
-                max_conf = max(float(r["conf"]) for r in valid_regions)
-                types_str = ", ".join(sorted({str(r.get("type", "unknown")) for r in valid_regions}))
-                self._raise_or_update(
-                    rule_key="leak_detected",
-                    severity="critical",
-                    value=max_conf,
-                    threshold=self.ai_leak_min_conf,
-                    unit="conf",
-                    message=f"Leak detected ({types_str}): {len(valid_regions)} region(s), max conf {max_conf:.2f}",
-                    evidence_path=ev_path,
+                self.ai_leak_hit_streak += 1
+                now_m = time.monotonic()
+                in_cooldown = (
+                    not bool(self.active_alerts.get("leak_detected", {}).get("active", False))
+                    and (now_m - self.ai_last_raised_mono.get("leak_detected", -1e9)) < self.ai_alert_cooldown_sec
                 )
+                if self.ai_leak_hit_streak >= self.ai_patrol_trigger_count and not in_cooldown:
+                    self.ai_last_raised_mono["leak_detected"] = now_m
+                    max_conf = max(float(r["conf"]) for r in valid_regions)
+                    types_str = ", ".join(sorted({str(r.get("type", "unknown")) for r in valid_regions}))
+                    self._raise_or_update(
+                        rule_key="leak_detected",
+                        severity="critical",
+                        value=max_conf,
+                        threshold=self.ai_leak_min_conf,
+                        unit="conf",
+                        message=f"Leak detected ({types_str}): {len(valid_regions)} region(s), max conf {max_conf:.2f}",
+                        evidence_path=ev_path,
+                    )
             else:
+                self.ai_leak_hit_streak = 0
                 self.ai_leak_clean_streak += 1
                 if self.ai_leak_clean_streak >= self.ai_patrol_clear_count:
                     self._clear_rule("leak_detected")

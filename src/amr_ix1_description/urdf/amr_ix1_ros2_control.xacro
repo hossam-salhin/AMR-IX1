@@ -14,9 +14,9 @@
         </xacro:if>
         <xacro:if value="${hardware == 'real'}">
           <plugin>amr_ix1_hardware/AmrIx1Hardware</plugin>
-          <param name="serial_port">/dev/ttyUSB0</param>
+          <param name="serial_port">/dev/esp32</param>
           <param name="baud_rate">115200</param>
-          <param name="cmd_timeout_ms">500</param>
+          <param name="cmd_timeout_ms">250</param>
         </xacro:if>
       </hardware>
 

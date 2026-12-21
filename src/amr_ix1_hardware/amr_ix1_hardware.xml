@@ -1,0 +1,9 @@
+<library path="amr_ix1_hardware">
+  <class name="amr_ix1_hardware/AmrIx1Hardware"
+         type="amr_ix1_hardware::AmrIx1Hardware"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      AMR-IX1 ros2_control SystemInterface speaking ESP32 binary protocol v0.
+    </description>
+  </class>
+</library>

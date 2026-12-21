@@ -497,6 +497,22 @@ class VisionGatewayNode(Node):
                 })
                 return
 
+            # Save robot-side evidence JPEG on PPE/leak violations if server did not
+            ppe_hit = isinstance(body.get("ppe"), dict) and bool(body["ppe"].get("violation"))
+            leak_dict = body.get("leak") if isinstance(body.get("leak"), dict) else {}
+            leak_hit = bool(leak_dict.get("detected")) and bool(leak_dict.get("regions"))
+            ev_existing = body.get("evidence") if isinstance(body.get("evidence"), dict) else {}
+            if (ppe_hit or leak_hit) and not ev_existing.get("saved"):
+                try:
+                    ev_dir = os.path.expanduser("~/inspection_runs/alert_evidence")
+                    os.makedirs(ev_dir, exist_ok=True)
+                    ev_path = os.path.join(ev_dir, f"patrol_{req_id}.jpg")
+                    with open(ev_path, "wb") as f:
+                        f.write(jpeg)
+                    body["evidence"] = {"saved": True, "path": ev_path, "source": "vision_gateway"}
+                except OSError as exc:
+                    self.get_logger().warning(f"Failed to save patrol evidence JPEG: {exc}")
+
             self._record_success(body.get("inference_ms"))
             self._publish_result({
                 "v": 1, "ts": round(time.time(), 3), "kind": "patrol",

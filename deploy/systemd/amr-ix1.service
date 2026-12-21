@@ -1,0 +1,16 @@
+[Unit]
+Description=AMR-IX1 On-Robot Stack (Mosquitto + ROS 2 Humble)
+Requires=docker.service
+After=docker.service network-online.target chronyd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/pi/AMR-IX1/deploy/docker
+ExecStart=/usr/bin/docker compose -f docker-compose.robot.yml up -d
+ExecStop=/usr/bin/docker compose -f docker-compose.robot.yml down
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

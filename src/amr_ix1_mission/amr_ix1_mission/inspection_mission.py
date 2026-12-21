@@ -19,7 +19,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
@@ -188,6 +188,9 @@ class InspectionMission(Node):
         self.readings_pub = self.create_publisher(
             String, '/inspection/readings', 10
         )
+        self.latest_ch4_ppm = None
+        self._gas_samples = []
+        self.create_subscription(Float32, '/gas/ch4', self._ch4_cb, 10)
         self.ai_ack_lock = threading.Lock()
         self.ai_ack_received = False
         self.ai_ack_station = ''
@@ -238,6 +241,39 @@ class InspectionMission(Node):
             self.get_logger().info(
                 f'Received /ai/inspect_ack (station={station or "any"}, status={status}, ai_status={data.get("ai_status", status)})'
             )
+
+    def _ch4_cb(self, msg):
+        try:
+            val = float(msg.data)
+        except Exception:
+            return
+        self.latest_ch4_ppm = val
+        self._gas_samples.append(val)
+        if len(self._gas_samples) > 200:
+            self._gas_samples = self._gas_samples[-200:]
+
+    def publish_gas_reading(self, station_name, samples):
+        if not samples:
+            return
+        mean_ppm = round(sum(samples) / len(samples), 2)
+        peak_ppm = round(max(samples), 2)
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'station': station_name,
+            'check': 'gas',
+            'mean_ppm': mean_ppm,
+            'peak_ppm': peak_ppm,
+            'unit': 'ppm',
+            'samples': len(samples),
+            'status': 'ok',
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.readings_pub.publish(msg)
+        self.get_logger().info(
+            f'{station_name} [GAS]: mean={mean_ppm} ppm peak={peak_ppm} ppm ({len(samples)} samples)'
+        )
 
     def publish_gauge_reading(self, station_name, ack_data, fallback_status='unreadable'):
         ai_status = str(ack_data.get('ai_status', fallback_status)).strip() if isinstance(ack_data, dict) else fallback_status
@@ -1267,11 +1303,25 @@ def main():
                     continue
 
                 # --- STATE 5: CAPTURE ---
+                st_checks = stations[station_name].get('checks')
+                if not isinstance(st_checks, list) or not st_checks:
+                    st_checks = ['gauge', 'leak', 'gas', 'thermal'] if station_name in ('pump_1', 'pump_2') else ['leak', 'gas', 'thermal']
+                st_checks = [str(c).strip().lower() for c in st_checks]
+                mission.get_logger().info(f'{station_name} [CAPTURE]: checks={st_checks}')
                 mission.publish_mission_status('inspecting', station_name, idx, total_stations, phase='CAPTURE')
+                if 'gas' in st_checks:
+                    samples = list(mission._gas_samples[-20:])
+                    if not samples and mission.latest_ch4_ppm is not None:
+                        samples = [mission.latest_ch4_ppm]
+                    mission.publish_gas_reading(station_name, samples)
+                    mission._gas_samples.clear()
                 with mission.ai_ack_lock:
                     mission.ai_ack_received = False
                     mission.ai_ack_station = ''
-                mission.publish_ai_mode('high_fps_inspect', station_name, idx)
+                if 'gauge' in st_checks:
+                    mission.publish_ai_mode('high_fps_inspect', station_name, idx)
+                elif 'leak' in st_checks:
+                    mission.publish_ai_mode('patrol_scan', station_name, idx)
 
                 capture_ok = mission.wait_for_images(timeout_sec=5.0)
                 if capture_ok:
@@ -1288,8 +1338,10 @@ def main():
                     capture_status = 'timeout'
                     mission.get_logger().error(f'{station_name} [CAPTURE]: image capture timeout')
 
-                ai_ack_status = mission.wait_for_ai_server_ack(station_name)
-                if mission.wait_for_ai_ack:
+                ai_ack_status = 'skipped'
+                if 'gauge' in st_checks:
+                    ai_ack_status = mission.wait_for_ai_server_ack(station_name)
+                if 'gauge' in st_checks and mission.wait_for_ai_ack:
                     ack_data = dict(mission.ai_ack_data)
                     ai_status = str(ack_data.get('ai_status', '')).strip().lower()
                     retries_left = mission.gauge_ack_retries

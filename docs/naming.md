@@ -89,3 +89,15 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 | ESP32 motor/sensor bridge | `/dev/ttyUSB0` (currently configured in `amr_ix1_ros2_control.xacro`) | Placeholder — finalize `udev` symlink (e.g. `/dev/amr_esp32`) |
 | RPLIDAR C1 | `/dev/ttyUSB*` | TBD — assign persistent `udev` symlink (e.g. `/dev/rplidar`) |
 | RGB Camera | `/dev/video0` | TBD — confirm on Raspberry Pi 5 |
+
+## AI & Phase 4–5 Runtime Entries
+
+| Component / Topic | Current Name / Path | Notes |
+| :--- | :--- | :--- |
+| Vision gateway package / node | `amr_ix1_vision` / `vision_gateway` | HTTP client to AI server + single-pass JPEG relay |
+| AI health status | `/ai/status` | `std_msgs/String` (JSON, `TRANSIENT_LOCAL`) -> MQTT `ai/status` (QoS 1, retained) |
+| AI patrol & gauge results | `/ai/result` | `std_msgs/String` (JSON) -> MQTT `ai/result` (QoS 1, not retained) |
+| Station inspection handshake | `/ai/inspect_cmd`, `/ai/inspect_ack` | `inspection_mission` <-> `vision_gateway` |
+| Gauge inspection readings | `/inspection/readings` | `std_msgs/String` (JSON) -> MQTT `inspection/readings` (QoS 1, not retained) |
+| Hardware E-stop active flag | `/estop/hw_active` | Latched hardware E-stop input from ESP32 / safety relay |
+| Robot-side violation evidence | `~/inspection_runs/alert_evidence/` | Saved on PPE/leak violations (`patrol_<req_id>.jpg`) when server omits `evidence.saved` |
