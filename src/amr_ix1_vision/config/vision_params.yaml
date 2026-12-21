@@ -37,3 +37,6 @@ vision_gateway:
     default_gauge_min_value: 0.0
     default_gauge_max_value: 10.0
     default_gauge_unit: "bar"
+
+    gauge_registry_file: "gauge_registry.yaml"
+    waypoints_file: "inspection_waypoints_cell_centers.yaml"

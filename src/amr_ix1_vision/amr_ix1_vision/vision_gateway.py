@@ -3,6 +3,7 @@
 
 import json
 import os
+from pathlib import Path
 import queue
 import threading
 import time
@@ -17,7 +18,10 @@ from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
+from ament_index_python.packages import get_package_share_directory
 from std_msgs.msg import String
+
+from amr_ix1_vision.gauge_registry import check_reading_sanity, load_and_validate_registry
 
 VALID_GAUGE_STATUSES = {"ok", "low_confidence", "not_found", "bad_image"}
 PATROL_COMMANDS = {"patrol", "patrol_scan"}
@@ -126,6 +130,8 @@ class VisionGatewayNode(Node):
         self.declare_parameter("default_gauge_min_value", 0.0)
         self.declare_parameter("default_gauge_max_value", 10.0)
         self.declare_parameter("default_gauge_unit", "bar")
+        self.declare_parameter("gauge_registry_file", "gauge_registry.yaml")
+        self.declare_parameter("waypoints_file", "inspection_waypoints_cell_centers.yaml")
 
         self.robot_id = str(self.get_parameter("robot_id").value).strip()
         self.ai_base_url = str(self.get_parameter("ai_base_url").value).strip().rstrip("/")
@@ -158,6 +164,29 @@ class VisionGatewayNode(Node):
 
         self.health_interval_sec = max(1.0, float(self.get_parameter("health_interval_sec").value))
         self.health_timeout_sec = max(0.5, float(self.get_parameter("health_timeout_sec").value))
+
+        reg_file_param = str(self.get_parameter("gauge_registry_file").value).strip()
+        wp_file_param = str(self.get_parameter("waypoints_file").value).strip()
+        self.gauge_registry: Dict[str, Dict[str, Any]] = {}
+        self._last_gauge_values: Dict[str, float] = {}
+        if reg_file_param:
+            reg_path = Path(reg_file_param)
+            if not reg_path.is_absolute():
+                reg_path = Path(get_package_share_directory("amr_ix1_vision")) / "config" / reg_file_param
+            wp_path = None
+            if wp_file_param:
+                cand = Path(wp_file_param)
+                if not cand.is_absolute():
+                    try:
+                        cand = Path(get_package_share_directory("amr_ix1_mission")) / "config" / wp_file_param
+                    except Exception:
+                        cand = None
+                if cand is not None and cand.is_file():
+                    wp_path = str(cand)
+            self.gauge_registry = load_and_validate_registry(str(reg_path), wp_path)
+            self.get_logger().info(
+                f"Loaded gauge registry ({len(self.gauge_registry)} stations): {sorted(self.gauge_registry.keys())}"
+            )
 
         self.default_gauge = {
             "gauge_id": str(self.get_parameter("default_gauge_id").value),
@@ -497,7 +526,18 @@ class VisionGatewayNode(Node):
         mission_id = str(payload.get("mission_id") or self.mission_id)
         n_frames = int(np.clip(int(payload.get("n_frames", self.gauge_burst_count)), 1, 5))
 
+        reg_entry = self.gauge_registry.get(station)
         gauge_meta = dict(self.default_gauge)
+        if reg_entry is not None:
+            gauge_meta.update({
+                "gauge_id": reg_entry["gauge_id"],
+                "type": reg_entry["type"],
+                "min_angle_deg": reg_entry["min_angle_deg"],
+                "max_angle_deg": reg_entry["max_angle_deg"],
+                "min_value": reg_entry["min_value"],
+                "max_value": reg_entry["max_value"],
+                "unit": reg_entry["unit"],
+            })
         if isinstance(payload.get("gauge"), dict):
             gauge_meta.update(payload["gauge"])
 
@@ -587,14 +627,34 @@ class VisionGatewayNode(Node):
                         else:
                             valid, ai_status = validate_gauge_response(req_id, body)
                             if valid:
+                                sanity_info = None
+                                if reg_entry is not None and ai_status == "ok":
+                                    is_sane, reason, is_alarm = check_reading_sanity(
+                                        reg_entry,
+                                        body.get("value"),
+                                        prev_value=self._last_gauge_values.get(station),
+                                    )
+                                    sanity_info = {
+                                        "sane": is_sane,
+                                        "reason": reason,
+                                        "alarm": is_alarm,
+                                        "alarm_low": reg_entry["alarm_low"],
+                                        "alarm_high": reg_entry["alarm_high"],
+                                    }
+                                    if is_sane:
+                                        self._last_gauge_values[station] = float(body["value"])
                                 self._record_success(body.get("inference_ms"))
-                                self._publish_result({
+                                result_msg = {
                                     "v": 1, "ts": round(time.time(), 3), "kind": "gauge",
-                                    "station": station, "request_id": req_id, "ok": True,
+                                    "station": station, "gauge_id": gauge_meta.get("gauge_id"),
+                                    "request_id": req_id, "ok": True,
                                     "ai_status": ai_status, "attempts": attempt,
                                     "frames_sent": len(jpegs), "camera_resolution": cam_res,
                                     "rtt_ms": rtt_ms, "response": body,
-                                })
+                                }
+                                if sanity_info is not None:
+                                    result_msg["sanity"] = sanity_info
+                                self._publish_result(result_msg)
                                 self._publish_ack(
                                     station=station,
                                     ai_status=ai_status,

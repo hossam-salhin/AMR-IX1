@@ -1,0 +1,29 @@
+# Gauge registry for AMR-IX1 (Step 5)
+# Only stations with actual pressure gauges are listed here.
+# Station keys must match src/amr_ix1_mission/config/inspection_waypoints_cell_centers.yaml
+waypoints_file: "inspection_waypoints_cell_centers.yaml"
+
+gauges:
+  pump_1:
+    gauge_id: "PG-PUMP-1"
+    type: "analog_dial"
+    min_angle_deg: -135.0
+    max_angle_deg: 135.0
+    min_value: 0.0
+    max_value: 10.0
+    unit: "bar"
+    alarm_low: 1.5
+    alarm_high: 8.5
+    max_delta: 3.0
+
+  pump_2:
+    gauge_id: "PG-PUMP-2"
+    type: "analog_dial"
+    min_angle_deg: -135.0
+    max_angle_deg: 135.0
+    min_value: 0.0
+    max_value: 10.0
+    unit: "bar"
+    alarm_low: 1.5
+    alarm_high: 8.5
+    max_delta: 3.0
