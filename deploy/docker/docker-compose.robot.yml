@@ -1,0 +1,31 @@
+# On-robot Compose stack ONLY (no dashboard, no AI server, no database).
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: amr_ix1_mosquitto
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ../../dashboard/mosquitto/amr_ix1.conf:/mosquitto/config/mosquitto.conf:ro
+      - ../../dashboard/mosquitto/acl:/etc/mosquitto/acl:ro
+      - ../../dashboard/mosquitto/passwd:/etc/mosquitto/passwd:ro
+
+  robot:
+    image: amr-ix1-robot:humble
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.robot
+    container_name: amr_ix1_robot
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - mosquitto
+    privileged: false
+    devices:
+      - /dev/esp32:/dev/esp32
+      - /dev/rplidar:/dev/rplidar
+      - /dev/video0:/dev/video0
+    volumes:
+      - ~/inspection_runs:/root/inspection_runs
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}

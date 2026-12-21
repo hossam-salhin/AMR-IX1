@@ -1,0 +1,12 @@
+# AMR-IX1 persistent serial and camera device symlinks
+# Verify idVendor / idProduct / serial on the Raspberry Pi 5 with:
+#   udevadm info -a -n /dev/ttyUSB0 | grep -E "idVendor|idProduct|serial"
+
+# ESP32 motor/sensor bridge (replace SERIAL_ESP32 with real serial)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="SERIAL_ESP32", MODE="0660", GROUP="dialout", SYMLINK+="esp32"
+
+# RPLIDAR C1 (replace SERIAL_LIDAR with real serial)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="SERIAL_LIDAR", MODE="0660", GROUP="dialout", SYMLINK+="rplidar"
+
+# RGB camera (optional symlink if multiple V4L2 devices exist)
+SUBSYSTEM=="video4linux", ATTR{index}=="0", MODE="0660", GROUP="video", SYMLINK+="amr_camera"

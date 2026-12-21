@@ -1,0 +1,6 @@
+# Example chrony config for keeping Raspberry Pi 5 clock aligned with the AI/dashboard host
+# Install on Pi 5: sudo apt install -y chrony && sudo cp deploy/chrony/chrony.conf.example /etc/chrony/chrony.conf
+pool pool.ntp.org iburst
+driftfile /var/lib/chrony/chrony.drift
+makestep 1.0 3
+rtcsync
