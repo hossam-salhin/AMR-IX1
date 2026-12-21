@@ -28,6 +28,7 @@ class EstopGateNode(Node):
         self.declare_parameter("estop_topic", "/estop")
         self.declare_parameter("estop_reset_topic", "/estop/reset")
         self.declare_parameter("estop_state_topic", "/estop/state")
+        self.declare_parameter("hw_estop_topic", "/estop/hw_active")
         self.declare_parameter("zero_publish_hz", 20.0)
 
         self.cmd_in_topic = str(self.get_parameter("cmd_vel_in_topic").value)
@@ -35,9 +36,11 @@ class EstopGateNode(Node):
         estop_topic = str(self.get_parameter("estop_topic").value)
         reset_topic = str(self.get_parameter("estop_reset_topic").value)
         state_topic = str(self.get_parameter("estop_state_topic").value)
+        hw_estop_topic = str(self.get_parameter("hw_estop_topic").value)
         zero_hz = float(self.get_parameter("zero_publish_hz").value)
 
         self.latched = False
+        self.hw_estop_active = False
 
         latched_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -54,6 +57,7 @@ class EstopGateNode(Node):
         self.create_subscription(Twist, self.cmd_in_topic, self._cmd_vel_cb, 10)
         self.create_subscription(Bool, estop_topic, self._estop_cb, 10)
         self.create_subscription(Empty, reset_topic, self._reset_cb, 10)
+        self.create_subscription(Bool, hw_estop_topic, self._hw_estop_cb, 10)
 
         self.create_timer(1.0 / max(5.0, zero_hz), self._watchdog_tick)
         self._publish_state()
@@ -79,13 +83,28 @@ class EstopGateNode(Node):
             self._publish_state()
             self.get_logger().error("E-STOP LATCHED! Velocity zeroed. Explicit reset required.")
         elif not msg.data and self.latched:
+            if self.hw_estop_active:
+                self.get_logger().warning("Cannot unlatch via /estop=False while /estop/hw_active is True.")
+                return
             # Allow explicit False on /estop to unlatch as well
             self.latched = False
             self._publish_state()
             self.get_logger().warning("E-STOP UNLATCHED via /estop=False.")
 
+    def _hw_estop_cb(self, msg: Bool):
+        active = bool(msg.data)
+        self.hw_estop_active = active
+        if active and not self.latched:
+            self.latched = True
+            self._publish_zero()
+            self._publish_state()
+            self.get_logger().error("HARDWARE E-STOP LATCHED (/estop/hw_active=True)! Velocity zeroed.")
+
     def _reset_cb(self, _msg: Empty):
         if self.latched:
+            if self.hw_estop_active:
+                self.get_logger().warning("Cannot unlatch via /estop/reset while /estop/hw_active is True.")
+                return
             self.latched = False
             self._publish_state()
             self.get_logger().warning("E-STOP UNLATCHED via /estop/reset.")
