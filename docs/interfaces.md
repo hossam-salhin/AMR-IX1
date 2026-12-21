@@ -133,7 +133,8 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 
 ## 2. Low-Level Serial Protocol Skeleton (Pi <-> ESP32 <-> Motor Boards)
 
-> **Status: to be filled by the hardware teammate.**
+> **Status: v0 PROPOSAL published in `hardware/protocol_v0.md`** (awaiting confirmation from the hardware teammate).
+> Key v0 defaults: `/dev/esp32`, `115200 8N1`, binary framed (`0xAA 0x55`, `LEN`, `TYPE`, `SEQ`, `PAYLOAD`, `CRC16`), 10 Hz heartbeat both ways, motors disabled at boot, **250 ms watchdog**.
 > *Source: Robot Build and Bring-up Brief — Section 3.1.*
 
 ### 2.1 Link Configuration
