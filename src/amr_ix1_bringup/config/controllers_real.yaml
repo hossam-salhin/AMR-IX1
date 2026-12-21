@@ -54,7 +54,7 @@ diff_drive_controller:
     twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
 
     open_loop: false
-    enable_odom_tf: true  # Set false when EKF (robot_localization) is added in Part C
+    enable_odom_tf: false  # EKF (robot_localization) publishes odom -> base_footprint
     cmd_vel_timeout: 0.5
     use_stamped_vel: true
 
