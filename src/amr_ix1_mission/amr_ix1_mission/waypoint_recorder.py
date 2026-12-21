@@ -269,6 +269,8 @@ def main():
 
                 dwell_text = input('  dwell time in seconds (blank = 2.0): ').strip()
                 dwell_sec = float(dwell_text) if dwell_text else 2.0
+                checks_text = input('  checks comma-sep (blank = leak,gas,thermal): ').strip()
+                checks_list = [c.strip().lower() for c in checks_text.split(',') if c.strip()] if checks_text else ['leak', 'gas', 'thermal']
 
                 raw_x, raw_y, yaw = node.get_current_pose()
 
@@ -291,6 +293,7 @@ def main():
                     val = actual_joints[j_name]
                     print(f'  {j_name:15s} = {val:.6f} rad ({math.degrees(val):.2f} deg)')
                 print(f'  dwell           = {dwell_sec:.2f} s')
+                print(f'  checks          = {checks_list}')
 
                 print('\nYAML (Schema v2):')
                 print(f'  {name}:')

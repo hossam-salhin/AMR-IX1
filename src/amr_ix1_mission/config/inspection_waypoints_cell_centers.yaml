@@ -1,101 +1,137 @@
 stations:
   electric_1:
-    x: 22.855000    # raw 22.836068
-    y: -11.275000    # raw -11.269694
+    x: 22.855
+    y: -11.275
     yaw: -1.546629
     arm:
-      shoulder: -0.250000
-      elbow: 0.654000
-      wrist: 1.047000
-    cam_box_angle: -0.080000
+      shoulder: -0.25
+      elbow: 0.654
+      wrist: 1.047
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - gas
+    - thermal
   electric_2:
-    x: 32.005001    # raw 31.987356
-    y: -12.125000    # raw -12.119516
+    x: 32.005001
+    y: -12.125
     yaw: 1.480895
     arm:
-      shoulder: -0.250000
-      elbow: 0.654000
-      wrist: 1.047000
-    cam_box_angle: -0.080000
+      shoulder: -0.25
+      elbow: 0.654
+      wrist: 1.047
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - gas
+    - thermal
   pump_1:
-    x: 26.355000    # raw 26.341387
-    y: 9.375001    # raw 9.353020
+    x: 26.355
+    y: 9.375001
     yaw: -3.087921
     arm:
-      shoulder: -0.250000
-      elbow: 0.654000
-      wrist: 1.047000
-    cam_box_angle: -0.080000
+      shoulder: -0.25
+      elbow: 0.654
+      wrist: 1.047
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - gauge
+    - leak
+    - gas
+    - thermal
   pump_2:
-    x: 26.055000    # raw 26.031158
-    y: 13.425001    # raw 13.430367
+    x: 26.055
+    y: 13.425001
     yaw: 3.119827
     arm:
-      shoulder: -0.250000
-      elbow: 0.654000
-      wrist: 1.047000
-    cam_box_angle: -0.080000
+      shoulder: -0.25
+      elbow: 0.654
+      wrist: 1.047
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - gauge
+    - leak
+    - gas
+    - thermal
   tank_1:
-    x: 31.205001    # raw 31.199910
-    y: 19.325001    # raw 19.349805
+    x: 31.205001
+    y: 19.325001
     yaw: 1.137486
     arm:
       shoulder: -1.305106
       elbow: 2.367135
-      wrist: 1.047000
-    cam_box_angle: -0.080000
+      wrist: 1.047
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - leak
+    - thermal
   tank_2:
-    x: 28.355000    # raw 28.333207
-    y: 20.225001    # raw 20.202286
-    yaw: 2.393420
+    x: 28.355
+    y: 20.225001
+    yaw: 2.39342
     arm:
-      shoulder: -1.306000
+      shoulder: -1.306
       elbow: 1.974308
-      wrist: 1.150000
-    cam_box_angle: -0.080000
+      wrist: 1.15
+    cam_box_angle: -0.08
     dwell: 2.0
+    checks:
+    - leak
+    - thermal
   store_1:
-    x: 8.305000    # raw 8.317629
-    y: 28.525001    # raw 28.513076
+    x: 8.305
+    y: 28.525001
     yaw: -1.558041
     arm:
       shoulder: -1.422824
-      elbow: 1.939310
-      wrist: 1.150000
+      elbow: 1.93931
+      wrist: 1.15
     cam_box_angle: -0.111433
     dwell: 2.0
+    checks:
+    - gas
+    - thermal
   valve_1:
-    x: 18.655000    # raw 18.643035
-    y: 27.925001    # raw 27.949965
+    x: 18.655
+    y: 27.925001
     yaw: -0.016987
     arm:
       shoulder: -1.139141
       elbow: 2.338712
-      wrist: 1.150000
+      wrist: 1.15
     cam_box_angle: -0.111416
     dwell: 2.0
+    checks:
+    - leak
+    - gas
+    - thermal
   valve_2:
-    x: 18.455000    # raw 18.457976
-    y: 15.625001    # raw 15.646773
+    x: 18.455
+    y: 15.625001
     yaw: 0.127794
     arm:
-      shoulder: -1.139000
-      elbow: 2.341700
-      wrist: 1.150000
+      shoulder: -1.139
+      elbow: 2.3417
+      wrist: 1.15
     cam_box_angle: -0.111416
     dwell: 2.0
+    checks:
+    - leak
+    - gas
+    - thermal
   work_station_point:
-    x: 2.855000    # raw 2.853666
-    y: 11.425001    # raw 11.409153
+    x: 2.855
+    y: 11.425001
     yaw: -3.025337
     arm:
-      shoulder: -1.372800
-      elbow: 2.900000
+      shoulder: -1.3728
+      elbow: 2.9
       wrist: 0.010272
-    cam_box_angle: 0.000000
+    cam_box_angle: 0.0
     dwell: 2.0
+    checks:
+    - gas
+    - thermal
