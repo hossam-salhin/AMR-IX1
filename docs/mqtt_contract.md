@@ -178,6 +178,60 @@ Downsampled Nav2 global path polyline (`points` spaced >= 0.15 m, capped at 120 
 
 ```
 
+### 4.8 `amr_ix1/ix1/ai/status` (QoS 1, Retained)
+
+AI gateway health and connectivity status.
+
+```json
+{
+  "v": 1,
+  "ts": 1795743035.120,
+  "server_reachable": true,
+  "server_status": "ok"
+}
+```
+
+### 4.9 `amr_ix1/ix1/ai/result` (QoS 1, On Event)
+
+Unified AI inference result published by `vision_gateway` for both `patrol` (PPE/leak) and `gauge` jobs, including optional `gauge_id` and `sanity` metadata for registered stations (`pump_1`, `pump_2`).
+
+```json
+{
+  "v": 1,
+  "ts": 1795743036.400,
+  "kind": "gauge",
+  "station": "pump_1",
+  "gauge_id": "PG-PUMP-1",
+  "request_id": "g-a1b2c3d4e5f6",
+  "ok": true,
+  "ai_status": "ok",
+  "sanity": {
+    "sane": true,
+    "reason": "ok",
+    "alarm": false,
+    "alarm_low": 1.5,
+    "alarm_high": 8.5
+  }
+}
+```
+
+### 4.10 `amr_ix1/ix1/inspection/readings` (QoS 1, On Event)
+
+Per-station gauge reading published by `inspection_mission` after AI ack (and any retry / `gauge_bbox` nudge attempts).
+
+```json
+{
+  "v": 1,
+  "ts": 1795743037.100,
+  "station": "pump_1",
+  "gauge_id": "PG-PUMP-1",
+  "value": 5.2,
+  "unit": "bar",
+  "confidence": 0.94,
+  "status": "ok"
+}
+```
+
 ---
 
 ## 5. Verification Commands
