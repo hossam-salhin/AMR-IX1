@@ -54,6 +54,8 @@ class AlertEngineNode(Node):
         self.declare_parameter("ack_topic", "/alerts/ack")
         self.declare_parameter("use_thermal", True)
         self.declare_parameter("evidence_dir", "~/inspection_runs/alert_evidence")
+        self.declare_parameter("evidence_retention_days", 7.0)
+        self.declare_parameter("evidence_max_mb", 200.0)
 
         # CH4 thresholds (ppm)
         self.declare_parameter("ch4_warn_on", 45.0)
@@ -90,6 +92,9 @@ class AlertEngineNode(Node):
             str(self.get_parameter("evidence_dir").value)
         )
         os.makedirs(self.evidence_dir, exist_ok=True)
+        self.evidence_retention_days = max(0.0, float(self.get_parameter("evidence_retention_days").value))
+        self.evidence_max_mb = max(0.0, float(self.get_parameter("evidence_max_mb").value))
+        self._prune_evidence_dir()
 
         self.ch4_warn_on = float(self.get_parameter("ch4_warn_on").value)
         self.ch4_warn_off = float(self.get_parameter("ch4_warn_off").value)
@@ -245,6 +250,42 @@ class AlertEngineNode(Node):
         self.get_logger().info(
             f"AlertEngineNode started (use_thermal={self.use_thermal}, evidence_dir={self.evidence_dir})"
         )
+
+    def _prune_evidence_dir(self) -> None:
+        if not os.path.isdir(self.evidence_dir):
+            return
+        now = time.time()
+        max_age_sec = self.evidence_retention_days * 86400.0 if self.evidence_retention_days > 0.0 else None
+        max_bytes = int(self.evidence_max_mb * 1024 * 1024) if self.evidence_max_mb > 0.0 else None
+
+        files = []
+        for name in os.listdir(self.evidence_dir):
+            fpath = os.path.join(self.evidence_dir, name)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                st = os.stat(fpath)
+            except OSError:
+                continue
+            if max_age_sec is not None and (now - st.st_mtime) > max_age_sec:
+                try:
+                    os.remove(fpath)
+                except OSError:
+                    pass
+                continue
+            files.append((st.st_mtime, st.st_size, fpath))
+
+        if max_bytes is not None:
+            files.sort(key=lambda item: item[0])  # oldest first
+            total = sum(item[1] for item in files)
+            for _, size, fpath in files:
+                if total <= max_bytes:
+                    break
+                try:
+                    os.remove(fpath)
+                    total -= size
+                except OSError:
+                    pass
 
     def _get_pose_dict(self) -> Dict[str, Any]:
         try:
@@ -574,6 +615,7 @@ class AlertEngineNode(Node):
         )
         try:
             cv2.imwrite(evidence_path, thermal_raw)
+            self._prune_evidence_dir()
         except Exception as exc:
             self.get_logger().warning(f"Failed saving thermal evidence image: {exc}")
             evidence_path = ""
