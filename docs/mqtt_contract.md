@@ -33,7 +33,7 @@ Anonymous connections are disabled (`allow_anonymous false`). Credentials are st
 | `mission/status` | 1 | Yes | On change | `/mission/status` (`String` JSON) or pose/plan fallback |
 | `mission/waypoints` | 1 | Yes | On start / update | `/mission/waypoints` (`String` JSON) or `amr_ix1_mission` YAML |
 | `mission/path` | 0 | No | On change | `/plan` (`nav_msgs/Path`, downsampled <= 120 pts) |
-| `events/alerts` | 1 | No | On event | *(Reserved for Phase 3)* |
+| `events/alerts` | 1 | No | On event | `/events/alerts` (CH4, battery, thermal, AI PPE/leak/gauge, comms) |
 | `cmd/#` | 1 | No | On command | *(Reserved for Phase 3)* |
 
 ---

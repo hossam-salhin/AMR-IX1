@@ -209,6 +209,7 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 | `events/alerts` | 1 | No | On event | `/events/alerts` |
 | `ai/status` | 1 | Yes | On change | `/ai/status` |
 | `ai/result` | 1 | No | On event | `/ai/result` |
+| `inspection/readings` | 1 | No | On event | `/inspection/readings` |
 | `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
 | `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
 | `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
@@ -332,6 +333,8 @@ Published on AI gateway health/status change and republished on MQTT reconnect. 
 ### 3.8 `amr_ix1/ix1/ai/result` (QoS 1, Not Retained)
 
 Forwards patrol and gauge inference summaries from `/ai/result` as events (not retained so late subscribers do not treat an old inference as fresh).
+
+When `ppe.violation` is `true` or `leak.detected` is `true` with non-empty `regions` and the server response does not set `evidence.saved: true`, `vision_gateway` saves the transmitted JPEG frame to `~/inspection_runs/alert_evidence/patrol_<req_id>.jpg` and attaches `{"saved": true, "path": "...", "source": "vision_gateway"}`.
 
 ```json
 {
