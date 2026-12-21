@@ -18,7 +18,7 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import Bool, Float32, String
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -159,7 +159,7 @@ class InspectionMission(Node):
         self.arm_moving = False
 
         self.create_subscription(
-            Image, '/camera/image', self.rgb_callback, 10
+            CompressedImage, '/camera/image/compressed', self.rgb_callback, 10
         )
         if self.use_thermal:
             self.create_subscription(
@@ -614,7 +614,7 @@ class InspectionMission(Node):
             return False, 'Missing image frame'
 
         try:
-            rgb = self.bridge.imgmsg_to_cv2(
+            rgb = self.bridge.compressed_imgmsg_to_cv2(
                 self.latest_rgb,
                 desired_encoding='bgr8'
             )
