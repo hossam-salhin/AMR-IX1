@@ -62,6 +62,7 @@ class AMRTelemetryBridge(Node):
         self.declare_parameter("bridge_status_topic", "/bridge/mqtt_connected")
         self.declare_parameter("ai_status_topic", "/ai/status")
         self.declare_parameter("ai_result_topic", "/ai/result")
+        self.declare_parameter("inspection_readings_topic", "/inspection/readings")
         self.declare_parameter("cam_joint_name", "cam_stand_joint")
         self.declare_parameter("waypoints_file", "inspection_waypoints_cell_centers.yaml")
         self.declare_parameter("pose_rate_hz", 10.0)
@@ -88,6 +89,7 @@ class AMRTelemetryBridge(Node):
         bridge_status_topic = str(self.get_parameter("bridge_status_topic").value)
         ai_status_topic = str(self.get_parameter("ai_status_topic").value)
         ai_result_topic = str(self.get_parameter("ai_result_topic").value)
+        inspection_readings_topic = str(self.get_parameter("inspection_readings_topic").value)
         self.cam_joint_name = str(self.get_parameter("cam_joint_name").value)
         waypoints_file = str(self.get_parameter("waypoints_file").value)
 
@@ -190,6 +192,7 @@ class AMRTelemetryBridge(Node):
         self.create_subscription(String, alerts_topic, self._alerts_cb, qos)
         self.create_subscription(String, ai_status_topic, self._ai_status_cb, qos)
         self.create_subscription(String, ai_result_topic, self._ai_result_cb, qos)
+        self.create_subscription(String, inspection_readings_topic, self._inspection_readings_cb, qos)
 
         self.create_timer(1.0 / max(0.5, pose_rate), self._publish_pose)
         self.create_timer(1.0 / max(0.5, joints_rate), self._publish_joints)
@@ -348,6 +351,24 @@ class AMRTelemetryBridge(Node):
             return
         self.mqtt_client.publish(
             f"{self.base_topic}/ai/result", json.dumps(data), qos=1, retain=False
+        )
+
+    def _inspection_readings_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /inspection/readings JSON: {exc}")
+            return
+        if not isinstance(data, dict):
+            self.get_logger().warning("Ignored non-object /inspection/readings payload")
+            return
+
+        data.setdefault("v", 1)
+        data.setdefault("ts", self._now_ts())
+        if not self.mqtt_connected:
+            return
+        self.mqtt_client.publish(
+            f"{self.base_topic}/inspection/readings", json.dumps(data), qos=1, retain=False
         )
 
     def _on_mqtt_connect(self, client, userdata, flags, reason_code, properties=None):
