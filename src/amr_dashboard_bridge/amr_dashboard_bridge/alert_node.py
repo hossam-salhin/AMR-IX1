@@ -14,7 +14,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import BatteryState, Image
+from sensor_msgs.msg import BatteryState, CompressedImage, Image
 from std_msgs.msg import Bool, Float32, String
 import tf2_ros
 
@@ -48,7 +48,7 @@ class AlertEngineNode(Node):
         self.declare_parameter("amcl_pose_topic", "/amcl_pose")
         self.declare_parameter("mission_status_topic", "/mission/status")
         self.declare_parameter("thermal_topic", "/thermal/image")
-        self.declare_parameter("rgb_topic", "/camera/image")
+        self.declare_parameter("rgb_topic", "/camera/image/compressed")
         self.declare_parameter("bridge_status_topic", "/bridge/mqtt_connected")
         self.declare_parameter("alerts_topic", "/events/alerts")
         self.declare_parameter("ack_topic", "/alerts/ack")
@@ -163,7 +163,7 @@ class AlertEngineNode(Node):
         self.mission_state: str = "idle"
         self.current_station: str = ""
         self.latest_thermal_msg: Optional[Image] = None
-        self.latest_rgb_msg: Optional[Image] = None
+        self.latest_rgb_msg: Optional[CompressedImage] = None
         self.evaluated_station_visit: Optional[str] = None
 
         self.bridge_connected: bool = True
@@ -230,7 +230,7 @@ class AlertEngineNode(Node):
             qos_reliable,
         )
         self.create_subscription(
-            Image,
+            CompressedImage,
             str(self.get_parameter("rgb_topic").value),
             self._rgb_cb,
             qos_sensor,
@@ -324,7 +324,7 @@ class AlertEngineNode(Node):
             self.xy_cov = float(cov[0]) + float(cov[7])
             self.yaw_cov = float(cov[35])
 
-    def _rgb_cb(self, msg: Image):
+    def _rgb_cb(self, msg: CompressedImage):
         self.latest_rgb_msg = msg
 
     def _thermal_cb(self, msg: Image):
