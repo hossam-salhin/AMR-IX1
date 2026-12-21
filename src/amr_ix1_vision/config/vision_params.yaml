@@ -1,0 +1,42 @@
+vision_gateway:
+  ros__parameters:
+    robot_id: "ix1"
+    ai_base_url: "http://127.0.0.1:8000"
+    api_key_env: "AI_API_KEY"
+    mission_id: "m-local"
+
+    camera_topic: "/camera/image"
+    compressed_topic: "/camera/image/compressed"
+    enable_compressed_relay: true
+    compressed_jpeg_quality: 75
+
+    initial_mode: "idle"
+    max_frame_age_sec: 1.5
+
+    patrol_interval_sec: 1.0
+    patrol_width: 640
+    patrol_height: 480
+    patrol_jpeg_quality: 80
+    patrol_timeout_sec: 3.0
+
+    gauge_burst_count: 3
+    gauge_burst_spacing_sec: 0.25
+    gauge_frame_wait_sec: 2.0
+    gauge_jpeg_quality: 90
+    gauge_timeout_sec: 8.0
+    gauge_max_retries: 2
+    retry_backoff_sec: 0.5
+
+    health_interval_sec: 10.0
+    health_timeout_sec: 2.0
+
+    default_gauge_id: "PG-DEFAULT"
+    default_gauge_type: "analog_dial"
+    default_gauge_min_angle_deg: -135.0
+    default_gauge_max_angle_deg: 135.0
+    default_gauge_min_value: 0.0
+    default_gauge_max_value: 10.0
+    default_gauge_unit: "bar"
+
+    gauge_registry_file: "gauge_registry.yaml"
+    waypoints_file: "inspection_waypoints_cell_centers.yaml"

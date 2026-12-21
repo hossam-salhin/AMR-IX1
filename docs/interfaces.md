@@ -206,6 +206,8 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 | `mission/waypoints` | 1 | Yes | On start / update | `/mission/waypoints` |
 | `mission/path` | 0 | No | On change | `/plan` (downsampled <= 120 pts) |
 | `events/alerts` | 1 | No | On event | `/events/alerts` |
+| `ai/status` | 1 | Yes | On change | `/ai/status` |
+| `ai/result` | 1 | No | On event | `/ai/result` |
 | `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
 | `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
 | `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
@@ -309,4 +311,39 @@ Duplicate top-level arm fields and legacy `cam_stand.pitch` were removed in Phas
   ]
 }
 
+```
+
+### 3.7 `amr_ix1/ix1/ai/status` (QoS 1, Retained)
+
+Published on AI gateway health/status change and republished on MQTT reconnect. The telemetry bridge ensures `"v": 1` and `"ts"` envelope fields.
+
+```json
+{
+  "v": 1,
+  "ts": 1797627271.62,
+  "server_reachable": true,
+  "server_status": "ok",
+  "last_error": "",
+  "camera_resolution": [640, 480]
+}
+```
+
+### 3.8 `amr_ix1/ix1/ai/result` (QoS 1, Not Retained)
+
+Forwards patrol and gauge inference summaries from `/ai/result` as events (not retained so late subscribers do not treat an old inference as fresh).
+
+```json
+{
+  "v": 1,
+  "ts": 1797627274.848,
+  "kind": "gauge",
+  "station": "test_gauge",
+  "request_id": "g-dc2f3dab14c1",
+  "ok": true,
+  "ai_status": "ok",
+  "attempts": 1,
+  "frames_sent": 2,
+  "camera_resolution": [640, 480],
+  "rtt_ms": 3
+}
 ```

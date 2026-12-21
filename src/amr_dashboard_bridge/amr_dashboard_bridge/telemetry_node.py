@@ -60,6 +60,9 @@ class AMRTelemetryBridge(Node):
         self.declare_parameter("alerts_topic", "/events/alerts")
         self.declare_parameter("cmd_raw_topic", "/dashboard/cmd_raw")
         self.declare_parameter("bridge_status_topic", "/bridge/mqtt_connected")
+        self.declare_parameter("ai_status_topic", "/ai/status")
+        self.declare_parameter("ai_result_topic", "/ai/result")
+        self.declare_parameter("inspection_readings_topic", "/inspection/readings")
         self.declare_parameter("cam_joint_name", "cam_stand_joint")
         self.declare_parameter("waypoints_file", "inspection_waypoints_cell_centers.yaml")
         self.declare_parameter("pose_rate_hz", 10.0)
@@ -84,6 +87,9 @@ class AMRTelemetryBridge(Node):
         alerts_topic = str(self.get_parameter("alerts_topic").value)
         cmd_raw_topic = str(self.get_parameter("cmd_raw_topic").value)
         bridge_status_topic = str(self.get_parameter("bridge_status_topic").value)
+        ai_status_topic = str(self.get_parameter("ai_status_topic").value)
+        ai_result_topic = str(self.get_parameter("ai_result_topic").value)
+        inspection_readings_topic = str(self.get_parameter("inspection_readings_topic").value)
         self.cam_joint_name = str(self.get_parameter("cam_joint_name").value)
         waypoints_file = str(self.get_parameter("waypoints_file").value)
 
@@ -92,6 +98,8 @@ class AMRTelemetryBridge(Node):
         sensors_rate = float(self.get_parameter("sensors_rate_hz").value)
 
         self.base_topic = f"amr_ix1/{self.robot_id}"
+        self.last_ai_status_sig = None
+        self.last_ai_status_payload = None
 
         # Fallback waypoints from YAML (overridden if /mission/waypoints publishes)
         self.stations: List[Dict[str, Any]] = self._load_stations(waypoints_file)
@@ -182,6 +190,9 @@ class AMRTelemetryBridge(Node):
         self.create_subscription(String, mission_status_topic, self._mission_status_cb, qos)
         self.create_subscription(String, mission_waypoints_topic, self._mission_waypoints_cb, qos)
         self.create_subscription(String, alerts_topic, self._alerts_cb, qos)
+        self.create_subscription(String, ai_status_topic, self._ai_status_cb, qos)
+        self.create_subscription(String, ai_result_topic, self._ai_result_cb, qos)
+        self.create_subscription(String, inspection_readings_topic, self._inspection_readings_cb, qos)
 
         self.create_timer(1.0 / max(0.5, pose_rate), self._publish_pose)
         self.create_timer(1.0 / max(0.5, joints_rate), self._publish_joints)
@@ -298,6 +309,68 @@ class AMRTelemetryBridge(Node):
             f"{self.base_topic}/mission/status", json.dumps(payload), qos=1, retain=True
         )
 
+    def _ai_status_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /ai/status JSON: {exc}")
+            return
+        if not isinstance(data, dict):
+            self.get_logger().warning("Ignored non-object /ai/status payload")
+            return
+
+        data.setdefault("v", 1)
+        sig_data = {k: v for k, v in data.items() if k != "ts"}
+        sig = json.dumps(sig_data, sort_keys=True)
+        if sig == self.last_ai_status_sig:
+            return
+
+        data.setdefault("ts", self._now_ts())
+        payload = json.dumps(data)
+        self.last_ai_status_sig = sig
+        self.last_ai_status_payload = payload
+
+        if self.mqtt_connected:
+            self.mqtt_client.publish(
+                f"{self.base_topic}/ai/status", payload, qos=1, retain=True
+            )
+
+    def _ai_result_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /ai/result JSON: {exc}")
+            return
+        if not isinstance(data, dict):
+            self.get_logger().warning("Ignored non-object /ai/result payload")
+            return
+
+        data.setdefault("v", 1)
+        data.setdefault("ts", self._now_ts())
+        if not self.mqtt_connected:
+            return
+        self.mqtt_client.publish(
+            f"{self.base_topic}/ai/result", json.dumps(data), qos=1, retain=False
+        )
+
+    def _inspection_readings_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f"Invalid /inspection/readings JSON: {exc}")
+            return
+        if not isinstance(data, dict):
+            self.get_logger().warning("Ignored non-object /inspection/readings payload")
+            return
+
+        data.setdefault("v", 1)
+        data.setdefault("ts", self._now_ts())
+        if not self.mqtt_connected:
+            return
+        self.mqtt_client.publish(
+            f"{self.base_topic}/inspection/readings", json.dumps(data), qos=1, retain=False
+        )
+
     def _on_mqtt_connect(self, client, userdata, flags, reason_code, properties=None):
         rc_val = getattr(reason_code, "value", reason_code)
         if rc_val != 0:
@@ -317,6 +390,9 @@ class AMRTelemetryBridge(Node):
                 progress=0.0,
             )
         client.subscribe(f"{self.base_topic}/cmd/#", qos=1)
+        last_ai_status = self.last_ai_status_payload
+        if last_ai_status is not None:
+            client.publish(f"{self.base_topic}/ai/status", last_ai_status, qos=1, retain=True)
         self._publish_bridge_status(True)
         self.get_logger().info(
             f"Connected to MQTT broker at {self.mqtt_host}:{self.mqtt_port}; subscribed to {self.base_topic}/cmd/#"

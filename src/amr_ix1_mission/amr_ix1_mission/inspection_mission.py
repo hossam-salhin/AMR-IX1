@@ -126,6 +126,11 @@ class InspectionMission(Node):
         self.declare_parameter('arm_timeout_sec', DEFAULT_ARM_TIMEOUT_SEC)
         self.declare_parameter('wait_for_ai_ack', False)
         self.declare_parameter('ai_ack_timeout_sec', 10.0)
+        self.declare_parameter('gauge_ack_retries', 1)
+        self.declare_parameter('gauge_max_nudges', 2)
+        self.declare_parameter('gauge_nudge_gain_pan', 0.12)
+        self.declare_parameter('gauge_nudge_gain_tilt', 0.10)
+        self.declare_parameter('gauge_nudge_max_step', 0.15)
 
         self.use_thermal = bool(self.get_parameter('use_thermal').value)
         self.daemon_mode = bool(self.get_parameter('daemon_mode').value)
@@ -136,6 +141,12 @@ class InspectionMission(Node):
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
         self.ai_ack_timeout_sec = float(self.get_parameter('ai_ack_timeout_sec').value)
+        self.gauge_ack_retries = max(0, int(self.get_parameter('gauge_ack_retries').value))
+        self.gauge_max_nudges = max(0, int(self.get_parameter('gauge_max_nudges').value))
+        self.gauge_nudge_gain_pan = float(self.get_parameter('gauge_nudge_gain_pan').value)
+        self.gauge_nudge_gain_tilt = float(self.get_parameter('gauge_nudge_gain_tilt').value)
+        self.gauge_nudge_max_step = max(0.01, float(self.get_parameter('gauge_nudge_max_step').value))
+        self.ai_ack_data = {}
 
         self.bridge = CvBridge()
 
@@ -174,6 +185,9 @@ class InspectionMission(Node):
         self.ai_cmd_pub = self.create_publisher(
             String, '/ai/inspect_cmd', 10
         )
+        self.readings_pub = self.create_publisher(
+            String, '/inspection/readings', 10
+        )
         self.ai_ack_lock = threading.Lock()
         self.ai_ack_received = False
         self.ai_ack_station = ''
@@ -206,18 +220,65 @@ class InspectionMission(Node):
     def _ai_ack_cb(self, msg):
         status = ''
         station = ''
+        data = {}
         try:
-            data = json.loads(msg.data)
+            parsed = json.loads(msg.data)
+            if isinstance(parsed, dict):
+                data = parsed
             status = str(data.get('status', data.get('result', ''))).strip().lower()
             station = str(data.get('station', '')).strip()
         except Exception:
             status = msg.data.strip().lower()
 
-        if status in ('ok', 'done', 'complete', 'completed', 'ready', 'true', '1'):
+        if status in ('ok', 'done', 'complete', 'completed', 'ready', 'true', '1', 'low_confidence', 'not_found', 'bad_image', 'error'):
             with self.ai_ack_lock:
                 self.ai_ack_received = True
                 self.ai_ack_station = station
-            self.get_logger().info(f'Received /ai/inspect_ack (station={station or "any"}, status={status})')
+                self.ai_ack_data = data
+            self.get_logger().info(
+                f'Received /ai/inspect_ack (station={station or "any"}, status={status}, ai_status={data.get("ai_status", status)})'
+            )
+
+    def publish_gauge_reading(self, station_name, ack_data, fallback_status='unreadable'):
+        ai_status = str(ack_data.get('ai_status', fallback_status)).strip() if isinstance(ack_data, dict) else fallback_status
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'station': station_name,
+            'gauge_id': str(ack_data.get('gauge_id', '')) if isinstance(ack_data, dict) else '',
+            'value': ack_data.get('value') if isinstance(ack_data, dict) else None,
+            'unit': str(ack_data.get('unit', '')) if isinstance(ack_data, dict) else '',
+            'confidence': ack_data.get('confidence') if isinstance(ack_data, dict) else None,
+            'status': ai_status,
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.readings_pub.publish(msg)
+
+    def nudge_toward_gauge_bbox(self, ack_data):
+        if not isinstance(ack_data, dict):
+            return False
+        bbox = ack_data.get('gauge_bbox')
+        img_size = ack_data.get('image_size')
+        if not (isinstance(bbox, (list, tuple)) and len(bbox) == 4):
+            return False
+        if not (isinstance(img_size, (list, tuple)) and len(img_size) == 2):
+            return False
+        w, h = float(img_size[0]), float(img_size[1])
+        if w <= 0.0 or h <= 0.0:
+            return False
+        cx = ((float(bbox[0]) + float(bbox[2])) * 0.5) / w - 0.5
+        cy = ((float(bbox[1]) + float(bbox[3])) * 0.5) / h - 0.5
+        cur = self.get_arm_positions(timeout_sec=1.5)
+        if not cur:
+            return False
+        d_pan = max(-self.gauge_nudge_max_step, min(self.gauge_nudge_max_step, -cx * self.gauge_nudge_gain_pan))
+        d_tilt = max(-self.gauge_nudge_max_step, min(self.gauge_nudge_max_step, cy * self.gauge_nudge_gain_tilt))
+        target = dict(cur)
+        target['cam_box_joint'] = target.get('cam_box_joint', 0.0) + d_pan
+        target['cam_stand_joint'] = target.get('cam_stand_joint', 0.0) + d_tilt
+        self.get_logger().info(f'Nudging camera toward gauge_bbox (d_pan={d_pan:.3f}, d_tilt={d_tilt:.3f})')
+        return self.set_arm_positions(target, timeout_sec=min(self.arm_timeout_sec, 6.0))
 
     def publish_ai_mode(self, command, station='', index=0):
         msg = String()
@@ -233,17 +294,20 @@ class InspectionMission(Node):
         if not self.wait_for_ai_ack:
             return 'skipped'
 
-        start = time.monotonic()
-        while rclpy.ok() and (time.monotonic() - start) < self.ai_ack_timeout_sec:
+        start_ns = self.get_clock().now().nanoseconds
+        timeout_ns = int(self.ai_ack_timeout_sec * 1e9)
+        while rclpy.ok():
             with self.ai_ack_lock:
                 if self.ai_ack_received and (
                     not self.ai_ack_station or self.ai_ack_station == station_name
                 ):
                     return 'acked'
+            if (self.get_clock().now().nanoseconds - start_ns) >= timeout_ns:
+                break
             time.sleep(0.05)
 
         self.get_logger().warning(
-            f'{station_name}: AI server ack timed out after {self.ai_ack_timeout_sec:.1f} s; continuing.'
+            f'{station_name}: AI server ack timed out after {self.ai_ack_timeout_sec:.1f} s (ROS clock); continuing.'
         )
         return 'timeout'
 
@@ -454,6 +518,7 @@ class InspectionMission(Node):
                 )
 
                 return x, y, yaw
+            time.sleep(0.05)
 
         raise RuntimeError(
             'TF map -> base_footprint not available within timeout'
@@ -1224,6 +1289,42 @@ def main():
                     mission.get_logger().error(f'{station_name} [CAPTURE]: image capture timeout')
 
                 ai_ack_status = mission.wait_for_ai_server_ack(station_name)
+                if mission.wait_for_ai_ack:
+                    ack_data = dict(mission.ai_ack_data)
+                    ai_status = str(ack_data.get('ai_status', '')).strip().lower()
+                    retries_left = mission.gauge_ack_retries
+                    nudges_left = mission.gauge_max_nudges
+                    while rclpy.ok() and ai_status != 'ok':
+                        if ai_ack_status == 'timeout' and retries_left > 0:
+                            retries_left -= 1
+                            with mission.ai_ack_lock:
+                                mission.ai_ack_received = False
+                                mission.ai_ack_station = ''
+                                mission.ai_ack_data = {}
+                            mission.publish_ai_mode('high_fps_inspect', station_name, idx)
+                            ai_ack_status = mission.wait_for_ai_server_ack(station_name)
+                            ack_data = dict(mission.ai_ack_data)
+                            ai_status = str(ack_data.get('ai_status', '')).strip().lower()
+                            continue
+                        if ai_status in ('low_confidence', 'not_found') and nudges_left > 0:
+                            if not mission.nudge_toward_gauge_bbox(ack_data):
+                                break
+                            nudges_left -= 1
+                            with mission.ai_ack_lock:
+                                mission.ai_ack_received = False
+                                mission.ai_ack_station = ''
+                                mission.ai_ack_data = {}
+                            mission.publish_ai_mode('high_fps_inspect', station_name, idx)
+                            ai_ack_status = mission.wait_for_ai_server_ack(station_name)
+                            ack_data = dict(mission.ai_ack_data)
+                            ai_status = str(ack_data.get('ai_status', '')).strip().lower()
+                            continue
+                        break
+                    mission.publish_gauge_reading(
+                        station_name,
+                        ack_data,
+                        fallback_status=('timeout' if ai_ack_status == 'timeout' else 'unreadable'),
+                    )
                 mission.publish_ai_mode('standby', station_name, idx)
 
                 # --- STATE 6: RETURN TO PATROL (stow only when a single goto ends in IDLE) ---
