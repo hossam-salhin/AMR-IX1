@@ -35,8 +35,10 @@ class CommandNode(Node):
         self.declare_parameter("alerts_ack_topic", "/alerts/ack")
         self.declare_parameter("goal_pose_topic", "/goal_pose")
         self.declare_parameter("map_frame", "map")
+        self.declare_parameter("cmd_max_age_sec", 15.0)
 
         self.map_frame = str(self.get_parameter("map_frame").value)
+        self.cmd_max_age_sec = max(1.0, float(self.get_parameter("cmd_max_age_sec").value))
         self.estop_latched = False
         self.mission_state = "idle"
         self.map_bounds = None  # (min_x, max_x, min_y, max_y) populated from /map
@@ -150,6 +152,13 @@ class CommandNode(Node):
         if payload.get("v") != 1 or not isinstance(payload.get("ts"), (int, float)):
             self.get_logger().warning(
                 f"Rejected cmd on '{subtopic}': missing/invalid Contract v1 header ('v':1, 'ts')"
+            )
+            return
+
+        cmd_age = time.time() - float(payload["ts"])
+        if cmd_age > self.cmd_max_age_sec and subtopic != "cmd/estop":
+            self.get_logger().warning(
+                f"Dropped stale cmd on '{subtopic}': age={cmd_age:.1f}s > max={self.cmd_max_age_sec:.1f}s"
             )
             return
 

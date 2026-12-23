@@ -1,3 +1,4 @@
+from collections import deque
 import json
 import math
 import os
@@ -158,6 +159,7 @@ class AMRTelemetryBridge(Node):
 
         # MQTT setup — non-blocking connect_async survives broker down at startup
         self.mqtt_connected = False
+        self._offline_event_buffer = deque(maxlen=200)
         self._publish_bridge_status(False)
 
         self.mqtt_client = make_mqtt_client(f"amr_ix1_bridge_{self.robot_id}")
@@ -366,6 +368,7 @@ class AMRTelemetryBridge(Node):
         data.setdefault("v", 1)
         data.setdefault("ts", self._now_ts())
         if not self.mqtt_connected:
+            self._offline_event_buffer.append((f"{self.base_topic}/inspection/readings", json.dumps(data)))
             return
         self.mqtt_client.publish(
             f"{self.base_topic}/inspection/readings", json.dumps(data), qos=1, retain=False
@@ -390,6 +393,13 @@ class AMRTelemetryBridge(Node):
                 progress=0.0,
             )
         client.subscribe(f"{self.base_topic}/cmd/#", qos=1)
+        flushed = 0
+        while self._offline_event_buffer:
+            ev_topic, ev_payload = self._offline_event_buffer.popleft()
+            client.publish(ev_topic, ev_payload, qos=1, retain=False)
+            flushed += 1
+        if flushed:
+            self.get_logger().info(f"Flushed {flushed} buffered offline event(s) to MQTT")
         last_ai_status = self.last_ai_status_payload
         if last_ai_status is not None:
             client.publish(f"{self.base_topic}/ai/status", last_ai_status, qos=1, retain=True)
@@ -406,6 +416,7 @@ class AMRTelemetryBridge(Node):
 
     def _alerts_cb(self, msg: String):
         if not self.mqtt_connected:
+            self._offline_event_buffer.append((f"{self.base_topic}/events/alerts", msg.data))
             return
         self.mqtt_client.publish(
             f"{self.base_topic}/events/alerts", msg.data, qos=1, retain=False
