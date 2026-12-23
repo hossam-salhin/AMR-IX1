@@ -68,7 +68,8 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 | `/mission/status` / `/mission/waypoints` / `/mission/cmd` | Mission state, stations YAML mirror, and commands |
 | `/events/alerts` / `/alerts/ack` | Alert events and operator acknowledgments |
 | `/estop/state` / `/estop/trigger` / `/estop/reset` | Latching software E-stop state and controls |
-| `/camera/image` | RGB camera feed |
+| `/camera/image` | Raw RGB camera feed (`640x480` in sim; `1280x720` target on real `v4l2_camera`) |
+| `/camera/image/compressed` | Compressed JPEG RGB feed (`camera_compressed_topic` arg/remap in `real_bringup.launch.py`, `compressed_jpeg_quality: 90`). Note: sim `rgb_camera` is `640x480`; `compressed_image_transport` is not installed on the laptop, so sim relies on `vision_gateway` relay (`enable_compressed_relay: true`) unless installed. |
 | `/thermal/image` / `/thermal/image_color` | Raw and false-color thermal feeds (simulation only) |
 | `/bridge/mqtt_connected` | Bridge MQTT connection status |
 | `/dashboard/cmd_raw` | Raw incoming MQTT command relay |
@@ -86,7 +87,7 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 
 | Device | Planned Path | Status |
 | :--- | :--- | :--- |
-| ESP32 motor/sensor bridge | `/dev/ttyUSB0` (currently configured in `amr_ix1_ros2_control.xacro`) | Placeholder — finalize `udev` symlink (e.g. `/dev/amr_esp32`) |
+| ESP32 motor/sensor bridge | `/dev/esp32` (configured in `amr_ix1_ros2_control.xacro`) | Placeholder — finalize `udev` serial in `deploy/udev/99-amr-ix1.rules` |
 | RPLIDAR C1 | `/dev/ttyUSB*` | TBD — assign persistent `udev` symlink (e.g. `/dev/rplidar`) |
 | RGB Camera | `/dev/video0` | TBD — confirm on Raspberry Pi 5 |
 
