@@ -131,6 +131,9 @@ class InspectionMission(Node):
 
         # Timeouts & AI Server inspection handshake parameters
         self.declare_parameter('nav_timeout_sec', DEFAULT_NAV_TIMEOUT_SEC)
+        self.declare_parameter('nav_max_retries', 2)
+        self.declare_parameter('nav_recovery_spin_sec', 2.5)
+        self.declare_parameter('nav_recovery_spin_wz', 0.4)
         self.declare_parameter('arm_timeout_sec', DEFAULT_ARM_TIMEOUT_SEC)
         self.declare_parameter('wait_for_ai_ack', False)
         self.declare_parameter('ai_ack_timeout_sec', 10.0)
@@ -157,6 +160,9 @@ class InspectionMission(Node):
         self.active_round_stations = []
         self.next_run = None
         self.nav_timeout_sec = float(self.get_parameter('nav_timeout_sec').value)
+        self.nav_max_retries = max(0, int(self.get_parameter('nav_max_retries').value))
+        self.nav_recovery_spin_sec = max(0.0, float(self.get_parameter('nav_recovery_spin_sec').value))
+        self.nav_recovery_spin_wz = float(self.get_parameter('nav_recovery_spin_wz').value)
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
         self.ai_ack_timeout_sec = float(self.get_parameter('ai_ack_timeout_sec').value)
@@ -427,6 +433,43 @@ class InspectionMission(Node):
 
     def battery_ready_to_resume(self):
         return self.battery_pct is not None and self.battery_pct >= self.battery_resume_min
+
+    def publish_mission_alert(self, alert_type, severity, message, station='', active=True):
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'id': f'{alert_type}_{int(time.time())}',
+            'type': alert_type,
+            'severity': severity,
+            'active': active,
+            'station': station,
+            'value': None,
+            'threshold': None,
+            'unit': '',
+            'evidence_image_path': '',
+            'ack': False,
+            'message': message,
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.battery_alert_pub.publish(msg)
+
+    def recover_nav(self, spin_sec=None, spin_wz=None):
+        dur = self.nav_recovery_spin_sec if spin_sec is None else max(0.0, float(spin_sec))
+        wz = self.nav_recovery_spin_wz if spin_wz is None else float(spin_wz)
+        stop = Twist()
+        if dur <= 0.0 or self.estop_latched:
+            self.cmd_vel_pub.publish(stop)
+            return
+        start = self.now_sec()
+        tw = Twist()
+        tw.angular.z = wz
+        while rclpy.ok() and (self.now_sec() - start) < dur:
+            if self.estop_latched:
+                break
+            self.cmd_vel_pub.publish(tw)
+            time.sleep(0.05)
+        self.cmd_vel_pub.publish(stop)
 
     def _estop_state_cb(self, msg):
         latched = bool(msg.data)
@@ -1295,64 +1338,91 @@ def main():
                 mission.publish_mission_status('navigating', station_name, idx, total_stations, phase='NAVIGATE')
                 mission.get_logger().info(f'{station_name} [NAVIGATE]: arm in PATROL pose, driving to goal')
                 goal = mission.make_pose(target_x, target_y, target_yaw)
-                navigator.goToPose(goal)
-                nav_start = mission.now_sec()
+                max_attempts = mission.nav_max_retries + 1
                 nav_timed_out = False
                 interrupted = False
+                result = None
 
-                while not navigator.isTaskComplete():
-                    if (mission.now_sec() - nav_start) > mission.nav_timeout_sec:
-                        navigator.cancelTask()
-                        nav_timed_out = True
-                        mission.get_logger().error(
-                            f'{station_name} [NAVIGATE]: timed out after {mission.nav_timeout_sec:.1f} s'
-                        )
-                        break
-                    c = mission.pop_command()
-                    if c:
-                        cl = c.lower()
-                        if cl == 'pause':
+                for nav_attempt in range(max_attempts):
+                    navigator.goToPose(goal)
+                    nav_start = mission.now_sec()
+                    nav_timed_out = False
+
+                    while not navigator.isTaskComplete():
+                        if (mission.now_sec() - nav_start) > mission.nav_timeout_sec:
                             navigator.cancelTask()
-                            mission.paused = True
-                            _safe_stow('nav_pause')
-                            mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
-                            interrupted = True
+                            nav_timed_out = True
+                            mission.get_logger().error(
+                                f'{station_name} [NAVIGATE]: timed out after {mission.nav_timeout_sec:.1f} s '
+                                f'(attempt {nav_attempt + 1}/{max_attempts})'
+                            )
                             break
-                        elif cl == 'cancel':
-                            navigator.cancelTask()
-                            mission.paused = True
-                            single_goto_mode = False
-                            idx = 0
-                            last_idle_since = mission.now_sec()
-                            mission.publish_ai_mode('standby')
-                            _safe_stow('nav_cancel')
-                            mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
-                            interrupted = True
-                            break
-                        elif cl == 'dock':
-                            navigator.cancelTask()
-                            single_goto_mode = False
-                            dock_mode = True
-                            interrupted = True
-                            break
-                        elif cl.startswith('goto:'):
-                            target_st = c.split(':', 1)[1].strip()
-                            if target_st in stations:
+                        c = mission.pop_command()
+                        if c:
+                            cl = c.lower()
+                            if cl == 'pause':
                                 navigator.cancelTask()
-                                idx = station_names.index(target_st)
-                                single_goto_mode = True
+                                mission.paused = True
+                                _safe_stow('nav_pause')
+                                mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
                                 interrupted = True
                                 break
-                    time.sleep(0.1)
+                            elif cl == 'cancel':
+                                navigator.cancelTask()
+                                mission.paused = True
+                                single_goto_mode = False
+                                idx = 0
+                                last_idle_since = mission.now_sec()
+                                mission.publish_ai_mode('standby')
+                                _safe_stow('nav_cancel')
+                                mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                                interrupted = True
+                                break
+                            elif cl == 'dock':
+                                navigator.cancelTask()
+                                single_goto_mode = False
+                                dock_mode = True
+                                interrupted = True
+                                break
+                            elif cl.startswith('goto:'):
+                                target_st = c.split(':', 1)[1].strip()
+                                if target_st in stations:
+                                    navigator.cancelTask()
+                                    idx = station_names.index(target_st)
+                                    single_goto_mode = True
+                                    interrupted = True
+                                    break
+                        time.sleep(0.1)
+
+                    if interrupted:
+                        break
+
+                    result = navigator.getResult()
+                    if not nav_timed_out and result == TaskResult.SUCCEEDED:
+                        break
+
+                    if nav_attempt < mission.nav_max_retries:
+                        reason = 'TIMEOUT' if nav_timed_out else str(result)
+                        mission.get_logger().warning(
+                            f'{station_name} [NAVIGATE]: failed ({reason}); running recovery and retrying '
+                            f'({nav_attempt + 2}/{max_attempts})'
+                        )
+                        mission.recover_nav()
 
                 if interrupted:
                     continue
 
-                result = navigator.getResult()
-
                 if nav_timed_out or result != TaskResult.SUCCEEDED:
                     fail_reason = 'TIMEOUT' if nav_timed_out else str(result)
-                    mission.get_logger().error(f'{station_name} [NAVIGATE]: failed ({fail_reason})')
+                    mission.get_logger().error(
+                        f'{station_name} [NAVIGATE]: failed after {max_attempts} attempt(s) ({fail_reason}); skipping station'
+                    )
+                    mission.publish_mission_alert(
+                        'nav_goal_failed',
+                        'warning',
+                        f'Skipping {station_name} after {max_attempts} failed nav attempt(s): {fail_reason}',
+                        station=station_name,
+                    )
                     _safe_stow('nav_failed')
                     mission.publish_mission_status('failed', station_name, idx, total_stations, phase='FAILED')
                     writer.writerow([
