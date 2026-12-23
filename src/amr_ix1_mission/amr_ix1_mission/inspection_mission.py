@@ -18,7 +18,7 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CompressedImage, Image, JointState
+from sensor_msgs.msg import BatteryState, CompressedImage, Image, JointState
 from std_msgs.msg import Bool, Float32, String
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -120,6 +120,10 @@ class InspectionMission(Node):
         self.declare_parameter('dock_yaw', 0.0)
         self.declare_parameter('dock_approach_dist', 0.85)
         self.declare_parameter('dock_reverse_speed', 0.12)
+        self.declare_parameter('battery_topic', '/battery_state')
+        self.declare_parameter('battery_start_min', 30.0)
+        self.declare_parameter('battery_return_min', 20.0)
+        self.declare_parameter('battery_resume_min', 80.0)
 
         # Timeouts & AI Server inspection handshake parameters
         self.declare_parameter('nav_timeout_sec', DEFAULT_NAV_TIMEOUT_SEC)
@@ -137,6 +141,13 @@ class InspectionMission(Node):
         self.auto_start = bool(self.get_parameter('auto_start').value)
         self.patrol_interval_sec = float(self.get_parameter('patrol_interval_sec').value)
         self.auto_dock_on_complete = bool(self.get_parameter('auto_dock_on_complete').value)
+        self.battery_topic = str(self.get_parameter('battery_topic').value)
+        self.battery_start_min = float(self.get_parameter('battery_start_min').value)
+        self.battery_return_min = float(self.get_parameter('battery_return_min').value)
+        self.battery_resume_min = float(self.get_parameter('battery_resume_min').value)
+        self.battery_pct = None
+        self.battery_charging = False
+        self.battery_resume_idx = None
         self.nav_timeout_sec = float(self.get_parameter('nav_timeout_sec').value)
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
@@ -175,6 +186,13 @@ class InspectionMission(Node):
 
         self.mission_status_pub = self.create_publisher(
             String, '/mission/status', 10
+        )
+
+        self.battery_alert_pub = self.create_publisher(
+            String, '/events/alerts', 10
+        )
+        self.create_subscription(
+            BatteryState, self.battery_topic, self._battery_cb, 10
         )
 
         self.mission_waypoints_pub = self.create_publisher(
@@ -346,6 +364,43 @@ class InspectionMission(Node):
             f'{station_name}: AI server ack timed out after {self.ai_ack_timeout_sec:.1f} s (ROS clock); continuing.'
         )
         return 'timeout'
+
+    def _battery_cb(self, msg):
+        if msg.percentage is not None and math.isfinite(msg.percentage):
+            pct = float(msg.percentage)
+            self.battery_pct = pct * 100.0 if pct <= 1.0 else pct
+        self.battery_charging = (
+            msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
+        )
+
+    def publish_battery_alert(self, alert_type, severity, message, threshold, active=True):
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'id': f'{alert_type}_{int(time.time())}',
+            'type': alert_type,
+            'severity': severity,
+            'active': active,
+            'station': '',
+            'value': round(self.battery_pct, 1) if self.battery_pct is not None else None,
+            'threshold': threshold,
+            'unit': '%',
+            'evidence_image_path': '',
+            'ack': False,
+            'message': message,
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.battery_alert_pub.publish(msg)
+
+    def battery_ok_to_start(self):
+        return self.battery_pct is None or self.battery_pct >= self.battery_start_min
+
+    def battery_needs_return(self):
+        return self.battery_pct is not None and self.battery_pct <= self.battery_return_min
+
+    def battery_ready_to_resume(self):
+        return self.battery_pct is not None and self.battery_pct >= self.battery_resume_min
 
     def _estop_state_cb(self, msg):
         latched = bool(msg.data)
@@ -904,17 +959,39 @@ def main():
                             'paused', station_names[idx], idx, total_stations, phase='PAUSED'
                         )
                     elif cl == 'resume':
-                        mission.paused = False
+                        if not mission.battery_ok_to_start():
+                            mission.get_logger().warning(
+                                f'Refusing resume: battery {mission.battery_pct:.1f}% < start threshold {mission.battery_start_min:.1f}%'
+                            )
+                            mission.publish_battery_alert(
+                                'battery_start_refused', 'warning',
+                                f'Resume refused: battery {mission.battery_pct:.1f}% below {mission.battery_start_min:.1f}%',
+                                mission.battery_start_min,
+                            )
+                        else:
+                            mission.paused = False
                     elif cl == 'start':
-                        idx = 0
-                        single_goto_mode = False
-                        dock_mode = False
-                        mission.paused = False
-                        mission.get_logger().info('Full inspection patrol started via dashboard.')
+                        if not mission.battery_ok_to_start():
+                            mission.get_logger().warning(
+                                f'Refusing start: battery {mission.battery_pct:.1f}% < start threshold {mission.battery_start_min:.1f}%'
+                            )
+                            mission.publish_battery_alert(
+                                'battery_start_refused', 'warning',
+                                f'Start refused: battery {mission.battery_pct:.1f}% below {mission.battery_start_min:.1f}%',
+                                mission.battery_start_min,
+                            )
+                        else:
+                            idx = 0
+                            mission.battery_resume_idx = None
+                            single_goto_mode = False
+                            dock_mode = False
+                            mission.paused = False
+                            mission.get_logger().info('Full inspection patrol started via dashboard.')
                     elif cl == 'cancel':
                         mission.paused = True
                         single_goto_mode = False
                         dock_mode = False
+                        mission.battery_resume_idx = None
                         idx = 0
                         last_idle_since = mission.now_sec()
                         mission.publish_ai_mode('standby')
@@ -936,7 +1013,36 @@ def main():
                         else:
                             mission.get_logger().warning(f'Unknown goto station: {target_st}')
 
+                if not mission.paused and not dock_mode and mission.battery_needs_return():
+                    mission.battery_resume_idx = idx
+                    single_goto_mode = False
+                    dock_mode = True
+                    mission.get_logger().warning(
+                        f'Battery {mission.battery_pct:.1f}% <= return threshold {mission.battery_return_min:.1f}%; '
+                        f'returning to dock to charge (will resume at station index {idx}).'
+                    )
+                    mission.publish_battery_alert(
+                        'battery_return_to_dock', 'warning',
+                        f'Battery {mission.battery_pct:.1f}% <= {mission.battery_return_min:.1f}%; returning to dock to charge',
+                        mission.battery_return_min,
+                    )
+
                 if mission.paused and not dock_mode:
+                    if mission.battery_resume_idx is not None and mission.battery_ready_to_resume():
+                        idx = mission.battery_resume_idx
+                        mission.battery_resume_idx = None
+                        mission.paused = False
+                        mission.get_logger().info(
+                            f'Battery charged to {mission.battery_pct:.1f}% (>= {mission.battery_resume_min:.1f}%); '
+                            f'resuming round at station index {idx}.'
+                        )
+                        mission.publish_battery_alert(
+                            'battery_return_to_dock', 'info',
+                            f'Battery charged to {mission.battery_pct:.1f}%; resuming inspection round',
+                            mission.battery_resume_min,
+                            active=False,
+                        )
+                        continue
                     if (
                         mission.daemon_mode
                         and mission.patrol_interval_sec > 0.0
