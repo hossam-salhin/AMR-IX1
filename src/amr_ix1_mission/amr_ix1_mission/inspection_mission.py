@@ -718,10 +718,22 @@ class InspectionMission(Node):
             return 'stowed'
         return 'deployed'
 
-    def set_arm_stowed(self, timeout_sec=None):
-        """Fold arm completely to 0.0 rad on all 4 joints (idle / navigate / docking / abort)."""
+    def set_arm_stowed(self, timeout_sec=None, retries=1):
+        """Fold arm completely to 0.0 rad on all 4 joints with bounded retry (never on E-stop)."""
         t_out = self.arm_timeout_sec if timeout_sec is None else timeout_sec
-        return self.set_arm_positions(STOWED_ARM_POSE, timeout_sec=t_out)
+        last_exc = None
+        for attempt in range(max(0, int(retries)) + 1):
+            try:
+                return self.set_arm_positions(STOWED_ARM_POSE, timeout_sec=t_out)
+            except Exception as exc:
+                last_exc = exc
+                if self.estop_latched or attempt >= max(0, int(retries)):
+                    raise
+                self.get_logger().warning(
+                    f"Arm stow attempt {attempt + 1} failed ({exc}); retrying..."
+                )
+                time.sleep(0.3)
+        raise last_exc
 
     def ensure_stowed_before_navigate(self, timeout_sec=None):
         """Hard interlock: verify arm is stowed at 0.0 rad before allowing any base navigation."""
@@ -1060,7 +1072,7 @@ def main():
             try:
                 mission.set_arm_stowed()
             except Exception as exc:
-                mission.get_logger().warning(f'Could not stow arm ({reason}): {exc}')
+                mission.get_logger().error(f'ARM FAULT: could not stow arm ({reason}): {exc}')
 
         station_names = list(stations.keys())
         sched_file = str(mission.get_parameter('schedule_file').value).strip()
