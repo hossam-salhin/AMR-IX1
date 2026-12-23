@@ -8,7 +8,7 @@ vision_gateway:
     camera_topic: "/camera/image"
     compressed_topic: "/camera/image/compressed"
     enable_compressed_relay: true
-    compressed_jpeg_quality: 75
+    compressed_jpeg_quality: 90
 
     initial_mode: "idle"
     max_frame_age_sec: 1.5
