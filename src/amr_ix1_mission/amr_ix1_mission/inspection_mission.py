@@ -13,7 +13,7 @@ import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -134,6 +134,15 @@ class InspectionMission(Node):
         self.declare_parameter('nav_max_retries', 2)
         self.declare_parameter('nav_recovery_spin_sec', 2.5)
         self.declare_parameter('nav_recovery_spin_wz', 0.4)
+        self.declare_parameter('amcl_pose_topic', '/amcl_pose')
+        self.declare_parameter('amcl_xy_cov_on', 0.50)
+        self.declare_parameter('amcl_xy_cov_off', 0.25)
+        self.declare_parameter('amcl_yaw_cov_on', 0.35)
+        self.declare_parameter('amcl_yaw_cov_off', 0.15)
+        self.declare_parameter('amcl_debounce_sec', 2.0)
+        self.declare_parameter('amcl_jump_dist_m', 1.5)
+        self.declare_parameter('relocalize_spin_sec', 6.0)
+        self.declare_parameter('relocalize_spin_wz', 0.5)
         self.declare_parameter('arm_timeout_sec', DEFAULT_ARM_TIMEOUT_SEC)
         self.declare_parameter('wait_for_ai_ack', False)
         self.declare_parameter('ai_ack_timeout_sec', 10.0)
@@ -163,6 +172,20 @@ class InspectionMission(Node):
         self.nav_max_retries = max(0, int(self.get_parameter('nav_max_retries').value))
         self.nav_recovery_spin_sec = max(0.0, float(self.get_parameter('nav_recovery_spin_sec').value))
         self.nav_recovery_spin_wz = float(self.get_parameter('nav_recovery_spin_wz').value)
+        self.amcl_pose_topic = str(self.get_parameter('amcl_pose_topic').value)
+        self.amcl_xy_cov_on = float(self.get_parameter('amcl_xy_cov_on').value)
+        self.amcl_xy_cov_off = float(self.get_parameter('amcl_xy_cov_off').value)
+        self.amcl_yaw_cov_on = float(self.get_parameter('amcl_yaw_cov_on').value)
+        self.amcl_yaw_cov_off = float(self.get_parameter('amcl_yaw_cov_off').value)
+        self.amcl_debounce_sec = max(0.0, float(self.get_parameter('amcl_debounce_sec').value))
+        self.amcl_jump_dist_m = max(0.1, float(self.get_parameter('amcl_jump_dist_m').value))
+        self.relocalize_spin_sec = max(0.0, float(self.get_parameter('relocalize_spin_sec').value))
+        self.relocalize_spin_wz = float(self.get_parameter('relocalize_spin_wz').value)
+        self.amcl_xy_cov = None
+        self.amcl_yaw_cov = None
+        self.amcl_last_xy = None
+        self.amcl_bad_since = None
+        self.amcl_jump_latched = False
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
         self.ai_ack_timeout_sec = float(self.get_parameter('ai_ack_timeout_sec').value)
@@ -210,6 +233,9 @@ class InspectionMission(Node):
         )
         self.create_subscription(
             BatteryState, self.battery_topic, self._battery_cb, 10
+        )
+        self.create_subscription(
+            PoseWithCovarianceStamped, self.amcl_pose_topic, self._amcl_cb, 10
         )
 
         self.mission_waypoints_pub = self.create_publisher(
@@ -470,6 +496,65 @@ class InspectionMission(Node):
             self.cmd_vel_pub.publish(tw)
             time.sleep(0.05)
         self.cmd_vel_pub.publish(stop)
+
+    def _amcl_cb(self, msg):
+        cov = msg.pose.covariance
+        if len(cov) >= 36:
+            self.amcl_xy_cov = float(cov[0]) + float(cov[7])
+            self.amcl_yaw_cov = float(cov[35])
+            bad = (self.amcl_xy_cov >= self.amcl_xy_cov_on) or (self.amcl_yaw_cov >= self.amcl_yaw_cov_on)
+            ok = (self.amcl_xy_cov <= self.amcl_xy_cov_off) and (self.amcl_yaw_cov <= self.amcl_yaw_cov_off)
+            if bad:
+                if self.amcl_bad_since is None:
+                    self.amcl_bad_since = self.now_sec()
+            elif ok:
+                self.amcl_bad_since = None
+        pos = msg.pose.pose.position
+        xy = (float(pos.x), float(pos.y))
+        if self.amcl_last_xy is not None:
+            jump = math.hypot(xy[0] - self.amcl_last_xy[0], xy[1] - self.amcl_last_xy[1])
+            if jump >= self.amcl_jump_dist_m:
+                self.amcl_jump_latched = True
+                self.get_logger().warning(f'AMCL pose jump detected: {jump:.2f} m')
+        self.amcl_last_xy = xy
+
+    def is_localization_lost(self):
+        if self.amcl_jump_latched:
+            return True
+        if self.amcl_bad_since is not None:
+            return (self.now_sec() - self.amcl_bad_since) >= self.amcl_debounce_sec
+        return False
+
+    def attempt_relocalize(self, station=''):
+        self.cmd_vel_pub.publish(Twist())
+        self.publish_mission_alert(
+            'localization_lost',
+            'critical',
+            f'Localization lost (xy_cov={self.amcl_xy_cov}, yaw_cov={self.amcl_yaw_cov}, jump={self.amcl_jump_latched}); rotating to re-localize',
+            station=station,
+        )
+        self.get_logger().warning(
+            f'Localization lost (xy_cov={self.amcl_xy_cov}, yaw_cov={self.amcl_yaw_cov}, jump={self.amcl_jump_latched}); spinning in place to re-localize'
+        )
+        self.recover_nav(spin_sec=self.relocalize_spin_sec, spin_wz=self.relocalize_spin_wz)
+        cov_ok = (
+            self.amcl_xy_cov is not None
+            and self.amcl_yaw_cov is not None
+            and self.amcl_xy_cov <= self.amcl_xy_cov_off
+            and self.amcl_yaw_cov <= self.amcl_yaw_cov_off
+        )
+        if cov_ok:
+            self.amcl_jump_latched = False
+            self.amcl_bad_since = None
+            self.publish_mission_alert(
+                'localization_lost',
+                'info',
+                'Localization recovered after spin-in-place recovery.',
+                station=station,
+                active=False,
+            )
+            return True
+        return False
 
     def _estop_state_cb(self, msg):
         latched = bool(msg.data)
@@ -1349,6 +1434,27 @@ def main():
                     nav_timed_out = False
 
                     while not navigator.isTaskComplete():
+                        if mission.is_localization_lost():
+                            navigator.cancelTask()
+                            mission.cmd_vel_pub.publish(Twist())
+                            if mission.attempt_relocalize(station=station_name):
+                                mission.get_logger().info(f'{station_name} [NAVIGATE]: re-localized; retrying goal')
+                                nav_timed_out = False
+                                result = TaskResult.CANCELED
+                                break
+                            mission.get_logger().error(
+                                f'{station_name} [NAVIGATE]: re-localization failed; returning to dock'
+                            )
+                            mission.publish_mission_alert(
+                                'localization_lost',
+                                'critical',
+                                f'Re-localization failed near {station_name}; returning to dock',
+                                station=station_name,
+                            )
+                            single_goto_mode = False
+                            dock_mode = True
+                            interrupted = True
+                            break
                         if (mission.now_sec() - nav_start) > mission.nav_timeout_sec:
                             navigator.cancelTask()
                             nav_timed_out = True
