@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import time
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
@@ -29,6 +30,8 @@ class EstopGateNode(Node):
         self.declare_parameter("estop_reset_topic", "/estop/reset")
         self.declare_parameter("estop_state_topic", "/estop/state")
         self.declare_parameter("hw_estop_topic", "/estop/hw_active")
+        self.declare_parameter("mission_heartbeat_topic", "/mission/heartbeat")
+        self.declare_parameter("mission_watchdog_timeout_sec", 3.0)
         self.declare_parameter("zero_publish_hz", 20.0)
 
         self.cmd_in_topic = str(self.get_parameter("cmd_vel_in_topic").value)
@@ -40,6 +43,10 @@ class EstopGateNode(Node):
         zero_hz = float(self.get_parameter("zero_publish_hz").value)
 
         self.latched = False
+        hb_topic = str(self.get_parameter("mission_heartbeat_topic").value)
+        self.mission_wd_timeout = max(0.5, float(self.get_parameter("mission_watchdog_timeout_sec").value))
+        self.mission_seen = False
+        self.last_mission_hb = 0.0
         self.hw_estop_active = False
 
         latched_qos = QoSProfile(
@@ -58,6 +65,7 @@ class EstopGateNode(Node):
         self.create_subscription(Bool, estop_topic, self._estop_cb, 10)
         self.create_subscription(Empty, reset_topic, self._reset_cb, 10)
         self.create_subscription(Bool, hw_estop_topic, self._hw_estop_cb, 10)
+        self.create_subscription(Bool, hb_topic, self._mission_hb_cb, 10)
 
         self.create_timer(1.0 / max(5.0, zero_hz), self._watchdog_tick)
         self._publish_state()
@@ -115,7 +123,22 @@ class EstopGateNode(Node):
             return
         self.cmd_out_pub.publish(msg)
 
+    def _mission_hb_cb(self, msg: Bool):
+        if msg.data:
+            self.mission_seen = True
+            self.last_mission_hb = time.monotonic()
+
     def _watchdog_tick(self):
+        if self.mission_seen and not self.latched:
+            age = time.monotonic() - self.last_mission_hb
+            if age > self.mission_wd_timeout:
+                self.latched = True
+                self.mission_seen = False
+                self._publish_zero()
+                self._publish_state()
+                self.get_logger().error(
+                    f"MISSION WATCHDOG TRIPPED! No heartbeat for {age:.1f}s. Velocity zeroed. Explicit reset required."
+                )
         if self.latched:
             self._publish_zero()
 

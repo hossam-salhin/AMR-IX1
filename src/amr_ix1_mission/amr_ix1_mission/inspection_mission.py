@@ -114,6 +114,7 @@ class InspectionMission(Node):
 
         self.declare_parameter('daemon_mode', True)
         self.declare_parameter('auto_start', False)
+        self.declare_parameter('heartbeat_topic', '/mission/heartbeat')
         self.declare_parameter('patrol_interval_sec', 0.0)
         self.declare_parameter('auto_dock_on_complete', True)
         self.declare_parameter('dock_x', 0.0)
@@ -155,6 +156,7 @@ class InspectionMission(Node):
         self.use_thermal = bool(self.get_parameter('use_thermal').value)
         self.daemon_mode = bool(self.get_parameter('daemon_mode').value)
         self.auto_start = bool(self.get_parameter('auto_start').value)
+        self.heartbeat_topic = str(self.get_parameter('heartbeat_topic').value)
         self.patrol_interval_sec = float(self.get_parameter('patrol_interval_sec').value)
         self.auto_dock_on_complete = bool(self.get_parameter('auto_dock_on_complete').value)
         self.battery_topic = str(self.get_parameter('battery_topic').value)
@@ -221,6 +223,10 @@ class InspectionMission(Node):
             JointTrajectory, CAMERA_CONTROLLER_TOPIC, 10
         )
 
+        self.heartbeat_pub = self.create_publisher(
+            Bool, self.heartbeat_topic, 10
+        )
+        self.create_timer(0.5, self._publish_heartbeat)
         self.mission_status_pub = self.create_publisher(
             String, '/mission/status', 10
         )
@@ -555,6 +561,11 @@ class InspectionMission(Node):
             )
             return True
         return False
+
+    def _publish_heartbeat(self):
+        msg = Bool()
+        msg.data = True
+        self.heartbeat_pub.publish(msg)
 
     def _estop_state_cb(self, msg):
         latched = bool(msg.data)
