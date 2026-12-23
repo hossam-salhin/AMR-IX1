@@ -7,7 +7,8 @@ vision_gateway:
 
     camera_topic: "/camera/image"
     compressed_topic: "/camera/image/compressed"
-    enable_compressed_relay: true
+    use_compressed_input: true
+    enable_compressed_relay: false
     compressed_jpeg_quality: 90
 
     initial_mode: "idle"
