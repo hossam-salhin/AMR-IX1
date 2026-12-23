@@ -403,10 +403,16 @@ class InspectionMission(Node):
             if name in ARM_JOINT_LIMITS and idx < len(msg.position):
                 self.latest_arm_positions[name] = float(msg.position[idx])
 
-    def get_arm_positions(self, timeout_sec=3.0):
-        start = time.monotonic()
+    def now_sec(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
 
-        while time.monotonic() - start < timeout_sec:
+    def elapsed_since(self, start_sec: float) -> float:
+        return max(0.0, self.now_sec() - start_sec)
+
+    def get_arm_positions(self, timeout_sec=3.0):
+        start = self.now_sec()
+
+        while self.now_sec() - start < timeout_sec:
             if all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
                 return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
             time.sleep(0.05)
@@ -433,10 +439,10 @@ class InspectionMission(Node):
         ):
             return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
 
-        start = time.monotonic()
+        start = self.now_sec()
         while (
             self.arm_command_pub.get_subscription_count() == 0
-            and time.monotonic() - start < 3.0
+            and self.now_sec() - start < 3.0
         ):
             time.sleep(0.05)
 
@@ -459,8 +465,8 @@ class InspectionMission(Node):
         try:
             self.arm_command_pub.publish(trajectory)
 
-            start = time.monotonic()
-            while time.monotonic() - start < timeout_sec:
+            start = self.now_sec()
+            while self.now_sec() - start < timeout_sec:
                 if self.estop_latched:
                     self.freeze_arm()
                     raise RuntimeError('Arm motion aborted: E-STOP latched')
@@ -520,8 +526,8 @@ class InspectionMission(Node):
         """Wait dwell_sec at station after aiming while allowing immediate cancel/pause interrupt."""
         if dwell_sec <= 0.0:
             return None
-        start = time.monotonic()
-        while rclpy.ok() and (time.monotonic() - start) < dwell_sec:
+        start = self.now_sec()
+        while rclpy.ok() and (self.now_sec() - start) < dwell_sec:
             with self.cmd_lock:
                 pending = (self.pending_cmd or '').lower()
             if pending in ('cancel', 'pause', 'dock') or pending.startswith('goto:'):
@@ -530,9 +536,9 @@ class InspectionMission(Node):
         return None
 
     def get_robot_pose(self, timeout_sec=3.0):
-        start = time.monotonic()
+        start = self.now_sec()
 
-        while time.monotonic() - start < timeout_sec:
+        while self.now_sec() - start < timeout_sec:
             if self.tf_buffer.can_transform(
                 'map',
                 'base_footprint',
@@ -584,12 +590,12 @@ class InspectionMission(Node):
         return position_error, abs(yaw_error), yaw_error_deg
 
     def wait_for_images(self, timeout_sec=5.0):
-        start = time.monotonic()
+        start = self.now_sec()
 
         initial_rgb = self.rgb_time
         initial_thermal = self.thermal_time
 
-        while time.monotonic() - start < timeout_sec:
+        while self.now_sec() - start < timeout_sec:
             time.sleep(0.05)
 
             rgb_fresh = (
@@ -854,7 +860,7 @@ def main():
         single_goto_mode = False
         dock_mode = False
         mission.paused = not mission.auto_start
-        last_idle_since = time.monotonic()
+        last_idle_since = mission.now_sec()
 
         if total_stations > 0:
             init_state = 'navigating' if mission.auto_start else 'idle'
@@ -883,7 +889,7 @@ def main():
                             break
                         idx = 0
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status(
                             'docked', station_names[0], 0, total_stations, phase='DOCKED'
                         )
@@ -910,7 +916,7 @@ def main():
                         single_goto_mode = False
                         dock_mode = False
                         idx = 0
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_ai_mode('standby')
                         _safe_stow('cancel')
                         mission.publish_mission_status(
@@ -934,7 +940,7 @@ def main():
                     if (
                         mission.daemon_mode
                         and mission.patrol_interval_sec > 0.0
-                        and (time.monotonic() - last_idle_since) >= mission.patrol_interval_sec
+                        and (mission.now_sec() - last_idle_since) >= mission.patrol_interval_sec
                     ):
                         mission.get_logger().info(
                             f'Scheduled patrol interval ({mission.patrol_interval_sec}s) reached; starting patrol.'
@@ -956,7 +962,7 @@ def main():
                         mission.get_logger().error(f'Docking blocked by stow interlock: {exc}')
                         dock_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status(
                             'idle', station_names[0], 0, total_stations, phase='IDLE'
                         )
@@ -972,11 +978,11 @@ def main():
                     )
                     goal = mission.make_pose(pre_x, pre_y, dock_yaw)
                     navigator.goToPose(goal)
-                    dock_nav_start = time.monotonic()
+                    dock_nav_start = mission.now_sec()
                     interrupted_dock = False
                     dock_nav_timed_out = False
                     while not navigator.isTaskComplete():
-                        if (time.monotonic() - dock_nav_start) > mission.nav_timeout_sec:
+                        if (mission.now_sec() - dock_nav_start) > mission.nav_timeout_sec:
                             navigator.cancelTask()
                             mission.get_logger().error('Pre-dock navigation timed out.')
                             dock_nav_timed_out = True
@@ -995,7 +1001,7 @@ def main():
                                 navigator.cancelTask()
                                 mission.paused = True
                                 dock_mode = False
-                                last_idle_since = time.monotonic()
+                                last_idle_since = mission.now_sec()
                                 _safe_stow('dock_cancel')
                                 mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                                 interrupted_dock = True
@@ -1024,7 +1030,7 @@ def main():
                         mission.get_logger().warning('Pre-dock staging failed; returning to idle.')
                         dock_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                         continue
 
@@ -1033,9 +1039,9 @@ def main():
                     )
                     rev_ok = False
                     max_rev_sec = (approach_dist / max(rev_speed, 0.05)) + 4.0
-                    rev_start = time.monotonic()
+                    rev_start = mission.now_sec()
                     stop_twist = Twist()
-                    while rclpy.ok() and (time.monotonic() - rev_start) < max_rev_sec:
+                    while rclpy.ok() and (mission.now_sec() - rev_start) < max_rev_sec:
                         c = mission.pop_command()
                         if c:
                             cl = c.lower()
@@ -1045,7 +1051,7 @@ def main():
                                 _safe_stow('reverse_dock_abort')
                                 if cl == 'cancel':
                                     dock_mode = False
-                                    last_idle_since = time.monotonic()
+                                    last_idle_since = mission.now_sec()
                                     mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                                 else:
                                     mission.publish_mission_status('paused', 'dock', idx, total_stations, phase='PAUSED')
@@ -1074,7 +1080,7 @@ def main():
                     if not mission.daemon_mode:
                         break
                     mission.paused = True
-                    last_idle_since = time.monotonic()
+                    last_idle_since = mission.now_sec()
                     mission.publish_mission_status('docked', 'dock', 0, total_stations, phase='DOCKED')
                     continue
 
@@ -1105,7 +1111,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1115,12 +1121,12 @@ def main():
                 mission.get_logger().info(f'{station_name} [NAVIGATE]: arm in PATROL pose, driving to goal')
                 goal = mission.make_pose(target_x, target_y, target_yaw)
                 navigator.goToPose(goal)
-                nav_start = time.monotonic()
+                nav_start = mission.now_sec()
                 nav_timed_out = False
                 interrupted = False
 
                 while not navigator.isTaskComplete():
-                    if (time.monotonic() - nav_start) > mission.nav_timeout_sec:
+                    if (mission.now_sec() - nav_start) > mission.nav_timeout_sec:
                         navigator.cancelTask()
                         nav_timed_out = True
                         mission.get_logger().error(
@@ -1142,7 +1148,7 @@ def main():
                             mission.paused = True
                             single_goto_mode = False
                             idx = 0
-                            last_idle_since = time.monotonic()
+                            last_idle_since = mission.now_sec()
                             mission.publish_ai_mode('standby')
                             _safe_stow('nav_cancel')
                             mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
@@ -1186,7 +1192,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1235,7 +1241,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1272,7 +1278,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1289,7 +1295,7 @@ def main():
                         mission.paused = True
                         single_goto_mode = False
                         idx = 0
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_ai_mode('standby')
                         mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                     elif cl == 'dock':
@@ -1411,7 +1417,7 @@ def main():
                 if single_goto_mode:
                     single_goto_mode = False
                     mission.paused = True
-                    last_idle_since = time.monotonic()
+                    last_idle_since = mission.now_sec()
                     mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                 else:
                     idx += 1
