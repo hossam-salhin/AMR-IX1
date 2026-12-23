@@ -77,6 +77,9 @@ def generate_launch_description():
     camera_device = DeclareLaunchArgument(
         'camera_device', default_value='/dev/video0',
         description='V4L2 device path for RGB camera')
+    camera_compressed_topic = DeclareLaunchArgument(
+        'camera_compressed_topic', default_value='/camera/image/compressed',
+        description='Unified compressed RGB topic for sim and real parity')
     use_thermal = DeclareLaunchArgument(
         'use_thermal', default_value='false',
         description='Enable thermal hotspot rule in alert_node')
@@ -187,6 +190,7 @@ def generate_launch_description():
         lidar_port,
         launch_camera,
         camera_device,
+        camera_compressed_topic,
         use_thermal,
         robot_state_publisher,
         controller_manager,
@@ -247,7 +251,10 @@ def generate_launch_description():
                 'camera_frame_id': 'camera_Link',
                 'image_size': [1280, 720],
             }],
-            remappings=[('image_raw', '/camera/image')],
+            remappings=[
+                ('image_raw', '/camera/image'),
+                ('image_raw/compressed', LaunchConfiguration('camera_compressed_topic')),
+            ],
             output='screen',
         ))
     else:
