@@ -83,6 +83,9 @@ def generate_launch_description():
     use_thermal = DeclareLaunchArgument(
         'use_thermal', default_value='false',
         description='Enable thermal hotspot rule in alert_node')
+    launch_mission = DeclareLaunchArgument(
+        'launch_mission', default_value='false',
+        description='Launch inspection_mission node (use_sim_time:=false)')
 
     robot_description = ParameterValue(
         Command(['xacro ', urdf_file, ' hardware:=', LaunchConfiguration('hardware')]),
@@ -180,6 +183,15 @@ def generate_launch_description():
         launch_arguments={'use_sim_time': 'false'}.items(),
     )
 
+    mission_node = Node(
+        package='amr_ix1_mission',
+        executable='inspection_mission',
+        name='inspection_mission',
+        condition=IfCondition(LaunchConfiguration('launch_mission')),
+        parameters=[{'use_sim_time': False}],
+        output='screen',
+    )
+
     actions = [
         hardware,
         controllers_file,
@@ -192,6 +204,7 @@ def generate_launch_description():
         camera_device,
         camera_compressed_topic,
         use_thermal,
+        launch_mission,
         robot_state_publisher,
         controller_manager,
         ekf_node,
@@ -200,6 +213,7 @@ def generate_launch_description():
         bridge_include,
         vision_include,
         nav_include,
+        mission_node,
     ]
 
     jsb_spawner = spawner('joint_state_broadcaster')
