@@ -60,6 +60,9 @@ class CommandNode(Node):
         self.ack_pub = self.create_publisher(
             String, str(self.get_parameter("alerts_ack_topic").value), 10
         )
+        self.schedule_cmd_pub = self.create_publisher(
+            String, "/mission/schedule_cmd", 10
+        )
         self.goal_pose_pub = self.create_publisher(
             PoseStamped, str(self.get_parameter("goal_pose_topic").value), 10
         )
@@ -156,6 +159,8 @@ class CommandNode(Node):
             self._handle_alert_ack(payload)
         elif subtopic == "cmd/mission":
             self._handle_mission(payload)
+        elif subtopic == "cmd/schedule":
+            self._handle_schedule(payload)
         elif subtopic == "cmd/nav/goal":
             self._handle_nav_goal(payload)
         else:
@@ -302,6 +307,19 @@ class CommandNode(Node):
         finally:
             self._active_goal_handle = None
 
+
+    def _handle_schedule(self, payload: dict):
+        if not isinstance(payload, dict):
+            self.get_logger().warning("Rejected non-object cmd/schedule payload")
+            return
+        rounds = payload.get("rounds")
+        if not isinstance(rounds, list):
+            self.get_logger().warning("Rejected cmd/schedule without 'rounds' list")
+            return
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.schedule_cmd_pub.publish(msg)
+        self.get_logger().info(f"Forwarded cmd/schedule ({len(rounds)} round(s)) to /mission/schedule_cmd")
 
 def main(args=None):
     rclpy.init(args=args)

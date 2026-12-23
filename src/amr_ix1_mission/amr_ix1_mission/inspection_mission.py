@@ -21,6 +21,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import BatteryState, CompressedImage, Image, JointState
 from std_msgs.msg import Bool, Float32, String
 from tf2_ros import Buffer, TransformListener
+from amr_ix1_mission.scheduler import MissionScheduler
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 # 0.0 rad on all 4 joints = Stowed / Folded on chassis (0.05 rad soft margin inside URDF limits)
@@ -124,6 +125,9 @@ class InspectionMission(Node):
         self.declare_parameter('battery_start_min', 30.0)
         self.declare_parameter('battery_return_min', 20.0)
         self.declare_parameter('battery_resume_min', 80.0)
+        self.declare_parameter('schedule_file', '')
+        self.declare_parameter('schedule_persist_path', '~/.ros/amr_ix1_schedule.yaml')
+        self.declare_parameter('missed_schedule_policy', 'skip')
 
         # Timeouts & AI Server inspection handshake parameters
         self.declare_parameter('nav_timeout_sec', DEFAULT_NAV_TIMEOUT_SEC)
@@ -148,6 +152,10 @@ class InspectionMission(Node):
         self.battery_pct = None
         self.battery_charging = False
         self.battery_resume_idx = None
+        self.scheduler = None
+        self.active_round_name = ''
+        self.active_round_stations = []
+        self.next_run = None
         self.nav_timeout_sec = float(self.get_parameter('nav_timeout_sec').value)
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
@@ -188,6 +196,9 @@ class InspectionMission(Node):
             String, '/mission/status', 10
         )
 
+        self.create_subscription(
+            String, '/mission/schedule_cmd', self._schedule_cmd_cb, 10
+        )
         self.battery_alert_pub = self.create_publisher(
             String, '/events/alerts', 10
         )
@@ -364,6 +375,21 @@ class InspectionMission(Node):
             f'{station_name}: AI server ack timed out after {self.ai_ack_timeout_sec:.1f} s (ROS clock); continuing.'
         )
         return 'timeout'
+
+    def _schedule_cmd_cb(self, msg):
+        if self.scheduler is None:
+            return
+        try:
+            payload = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f'Rejected malformed /mission/schedule_cmd JSON: {exc}')
+            return
+        ok, err = self.scheduler.apply_update(payload)
+        if not ok:
+            self.get_logger().warning(f'Rejected /mission/schedule_cmd: {err}')
+            return
+        self.next_run = self.scheduler.next_run_info()
+        self.get_logger().info(f'Schedule updated and persisted (next_run={self.next_run})')
 
     def _battery_cb(self, msg):
         if msg.percentage is not None and math.isfinite(msg.percentage):
@@ -734,6 +760,9 @@ class InspectionMission(Node):
             'index': index,
             'total': total,
             'progress': progress,
+            'next_run': self.next_run,
+            'battery_pct': round(self.battery_pct, 1) if self.battery_pct is not None else None,
+            'charging': self.battery_charging,
         })
         self.mission_status_pub.publish(msg)
 
@@ -906,6 +935,27 @@ def main():
                 mission.get_logger().warning(f'Could not stow arm ({reason}): {exc}')
 
         station_names = list(stations.keys())
+        sched_file = str(mission.get_parameter('schedule_file').value).strip()
+        if not sched_file:
+            try:
+                from ament_index_python.packages import get_package_share_directory
+                sched_file = os.path.join(
+                    get_package_share_directory('amr_ix1_mission'),
+                    'config', 'mission_schedule.yaml'
+                )
+            except Exception:
+                sched_file = ''
+        sched_persist = str(mission.get_parameter('schedule_persist_path').value)
+        sched_policy = str(mission.get_parameter('missed_schedule_policy').value).strip().lower()
+        try:
+            mission.scheduler = MissionScheduler(
+                sched_file, sched_persist, valid_stations=station_names,
+                policy_override=sched_policy or None
+            )
+            mission.next_run = mission.scheduler.next_run_info()
+            mission.get_logger().info(f'MissionScheduler ready (next_run={mission.next_run})')
+        except Exception as exc:
+            mission.get_logger().warning(f'MissionScheduler disabled: {exc}')
         total_stations = len(station_names)
         dock_x = float(mission.get_parameter('dock_x').value)
         dock_y = float(mission.get_parameter('dock_y').value)
@@ -1043,6 +1093,25 @@ def main():
                             active=False,
                         )
                         continue
+                    if mission.daemon_mode and mission.scheduler is not None:
+                        mission.next_run = mission.scheduler.next_run_info()
+                        due = mission.scheduler.due_round()
+                        if due is not None:
+                            if not mission.battery_ok_to_start():
+                                mission.get_logger().warning(
+                                    f"Scheduled round '{due['name']}' deferred: battery below {mission.battery_start_min:.1f}%"
+                                )
+                            else:
+                                mission.scheduler.mark_started(due['name'])
+                                mission.next_run = mission.scheduler.next_run_info()
+                                mission.active_round_name = due['name']
+                                mission.active_round_stations = due['stations'] or list(station_names)
+                                idx = 0
+                                single_goto_mode = False
+                                dock_mode = False
+                                mission.paused = False
+                                mission.get_logger().info(f"Starting scheduled round '{due['name']}'")
+                                continue
                     if (
                         mission.daemon_mode
                         and mission.patrol_interval_sec > 0.0

@@ -1,0 +1,13 @@
+missed_schedule_policy: skip   # skip | run_late
+rounds:
+  - name: full_patrol
+    stations: []               # empty = all stations from waypoints_file
+    priority: 1
+    enabled: false
+    interval_sec: 1800
+  - name: morning_check
+    stations: []
+    priority: 2
+    enabled: false
+    time_of_day: "08:00"
+    days: [mon, tue, wed, thu, fri]
