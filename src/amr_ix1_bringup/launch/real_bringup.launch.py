@@ -151,8 +151,17 @@ def generate_launch_description():
         ],
         remappings=[
             ('scan', '/lidar'),
-            ('scan_filtered', '/lidar_filtered'),
+            ('scan_filtered', '/lidar_box_filtered'),
         ],
+    )
+
+
+    scan_mux = Node(
+        package='amr_ix1_mission',
+        executable='scan_mux',
+        name='scan_mux',
+        output='screen',
+        parameters=[{'use_sim_time': False}],
     )
 
     bridge_include = IncludeLaunchDescription(
@@ -210,6 +219,7 @@ def generate_launch_description():
         ekf_node,
         twist_stamper,
         laser_filter,
+        scan_mux,
         bridge_include,
         vision_include,
         nav_include,
