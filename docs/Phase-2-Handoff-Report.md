@@ -25,7 +25,7 @@
 * **Mosquitto Broker (`amr_ix1_mosquitto`):**
   * Internal Docker DNS: `mosquitto:1883` (used by Node-RED `Local Mosquitto` config)
   * Host TCP / WebSockets: `localhost:1883` / `localhost:9001`
-  * Credentials: `bridge_user` / `ix1_bridge_password` (ROS bridge), `dashboard_user` / `ix1_dashboard_password` (Node-RED & CLI)
+  * Credentials: `bridge_user` / `ix1_bridge_password` (ROS bridge), `dashboard_user` / `<MQTT_DASHBOARD_PASS>` (Node-RED & CLI)
 * **Node-RED & Dashboard 2.0 (`amr_ix1_nodered`):**
   * Dashboard UI: `http://<HOST_IP>:1880/dashboard/page1`
   * Protected Flow Editor (`adminAuth`): `http://<HOST_IP>:1880` (credentials in `dashboard/.env`)

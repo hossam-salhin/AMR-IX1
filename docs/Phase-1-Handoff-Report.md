@@ -106,7 +106,7 @@
 * **Launch Arguments (`bridge.launch.py`):** `use_sim_time` (default `false`), `use_sim_sensors` (default `true`).
 * **Mosquitto Accounts:**
 * Bridge: `bridge_user` / `ix1_bridge_password` (configured in `src/amr_dashboard_bridge/config/bridge_params.yaml`).
-* Dashboard/CLI: `dashboard_user` / `ix1_dashboard_password` (configured in Node-RED `Local Mosquitto` node).
+* Dashboard/CLI: `dashboard_user` / `<MQTT_DASHBOARD_PASS>` (configured in Node-RED `Local Mosquitto` node).
 
 
 
@@ -161,7 +161,7 @@ Open `http://localhost:1880/dashboard/page1` (or `http://<UBUNTU_LAN_IP>:1880/da
 
 ```bash
 # Authenticated read test (returns live JSON payloads):
-mosquitto_sub -h localhost -u dashboard_user -P ix1_dashboard_password -t "amr_ix1/ix1/#" -C 5 -v
+mosquitto_sub -h localhost -u dashboard_user -P <MQTT_DASHBOARD_PASS> -t "amr_ix1/ix1/#" -C 5 -v
 
 # Anonymous rejection test (must fail with 'not authorised'):
 mosquitto_sub -h localhost -t "amr_ix1/#" -C 1 -W 2
@@ -175,7 +175,7 @@ mosquitto_sub -h localhost -t "amr_ix1/#" -C 1 -W 2
 * **Reserved Phase 3 Topics Not Implemented Yet:** `amr_ix1/<robot_id>/events/alerts` (threshold alerts for high CH4 ppm, low battery, navigation failures) and `amr_ix1/<robot_id>/cmd/#` (teleop/mission start-stop-pause controls from the dashboard) were intentionally left out of Phase 1 scope.
 * **Three.js 3D Model Geometry:** The Three.js digital twin currently uses procedural primitive meshes (chassis, 4 rotating wheels with spoke indicators, LiDAR cylinder, articulated camera head) rather than loading the binary `.STL` meshes from `amr_ix1_description/meshes/visual/`, and does not yet render the occupancy grid (`/map`) as a floor texture.
 * **Duplicate `inspection_mission.py`:** As noted in Phase 1 requirements, the legacy copy at `src/amr_ix1_navigation/amr_ix1_navigation/inspection_mission.py` was left untouched; only `src/amr_ix1_mission/amr_ix1_mission/inspection_mission.py` was patched.
-* **Node-RED Credentials Storage:** Node-RED stores broker passwords separately in `~/.node-red/flows_cred.json` (excluded from `flows.json`), so deploying `flows.json` on a fresh machine requires entering `ix1_dashboard_password` once in the `Local Mosquitto` node UI.
+* **Node-RED Credentials Storage:** Node-RED stores broker passwords separately in `~/.node-red/flows_cred.json` (excluded from `flows.json`), so deploying `flows.json` on a fresh machine requires entering `<MQTT_DASHBOARD_PASS>` once in the `Local Mosquitto` node UI.
 
 ---
 
