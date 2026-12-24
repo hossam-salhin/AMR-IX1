@@ -244,7 +244,7 @@ Per-station gauge reading published by `inspection_mission` after AI ack (and an
 
 ```bash
 # Subscribe to all contract v1 topics as dashboard_user:
-mosquitto_sub -h localhost -u dashboard_user -P ix1_dashboard_password -t "amr_ix1/ix1/#" -v
+mosquitto_sub -h localhost -u dashboard_user -P <MQTT_DASHBOARD_PASS> -t "amr_ix1/ix1/#" -v
 
 # Verify anonymous access is blocked:
 mosquitto_sub -h localhost -t "amr_ix1/#" -C 1 -W 2
