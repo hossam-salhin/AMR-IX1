@@ -102,3 +102,12 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 | Gauge inspection readings | `/inspection/readings` | `std_msgs/String` (JSON) -> MQTT `inspection/readings` (QoS 1, not retained) |
 | Hardware E-stop active flag | `/estop/hw_active` | Latched hardware E-stop input from ESP32 / safety relay |
 | Robot-side violation evidence | `~/inspection_runs/alert_evidence/` | Saved on PPE/leak violations (`patrol_<req_id>.jpg`) when server omits `evidence.saved` |
+
+## Phase 6 Autonomy Runtime Entries
+
+| Component / Topic | Current Name / Path | Notes |
+| :--- | :--- | :--- |
+| Schedule command | `/mission/schedule_cmd` | `std_msgs/String` (JSON) from MQTT `cmd/schedule` -> `MissionScheduler` |
+| Mission heartbeat | `/mission/heartbeat` | `std_msgs/Bool` at 2 Hz from `inspection_mission` -> `estop_gate_node` watchdog |
+| Schedule config | `config/mission_schedule.yaml` | Validated and atomically persisted schedule rules |
+| Status fields | `next_run`, `charging` | Added to `/mission/status` and MQTT `mission/status` |

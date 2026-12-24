@@ -195,6 +195,7 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 | `ai/result` | 1 | No | On event | `/ai/result` |
 | `inspection/readings` | 1 | No | On event | `/inspection/readings` |
 | `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
+| `cmd/schedule` | 1 | No | On command | `/mission/schedule_cmd` (update/reload `mission_schedule.yaml`) |
 | `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
 | `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
 | `cmd/alerts/ack` | 1 | No | On command | `/alerts/ack` |
@@ -335,3 +336,10 @@ When `ppe.violation` is `true` or `leak.detected` is `true` with non-empty `regi
   "rtt_ms": 3
 }
 ```
+
+### 3.9 Phase 6 Autonomy Additions
+
+* **`mission/status` additions:** includes `next_run` (next scheduled round metadata) and `charging` (boolean dock charging flag).
+* **`/mission/heartbeat` (`std_msgs/Bool`):** published at 2 Hz by `inspection_mission`; `estop_gate_node` trips and latches E-stop after `mission_watchdog_timeout_sec` (default `3.0 s`) once armed.
+* **`cmd/schedule`:** routed via `command_node` to `/mission/schedule_cmd` with schema validation and atomic persistence to `mission_schedule.yaml`.
+* **Resiliency & fault alerts:** `telemetry_node` buffers offline `/events/alerts` and `/inspection/readings` (`deque(maxlen=200)`) and flushes QoS 1 on reconnect; `command_node` drops stale commands older than `cmd_max_age_sec` (default `15.0 s`, exempting `cmd/estop`). Navigation exhaustion emits `nav_goal_failed`; AMCL covariance/jump triggers `localization_lost`.
