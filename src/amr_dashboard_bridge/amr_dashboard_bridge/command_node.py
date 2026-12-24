@@ -35,8 +35,10 @@ class CommandNode(Node):
         self.declare_parameter("alerts_ack_topic", "/alerts/ack")
         self.declare_parameter("goal_pose_topic", "/goal_pose")
         self.declare_parameter("map_frame", "map")
+        self.declare_parameter("cmd_max_age_sec", 15.0)
 
         self.map_frame = str(self.get_parameter("map_frame").value)
+        self.cmd_max_age_sec = max(1.0, float(self.get_parameter("cmd_max_age_sec").value))
         self.estop_latched = False
         self.mission_state = "idle"
         self.map_bounds = None  # (min_x, max_x, min_y, max_y) populated from /map
@@ -59,6 +61,9 @@ class CommandNode(Node):
         )
         self.ack_pub = self.create_publisher(
             String, str(self.get_parameter("alerts_ack_topic").value), 10
+        )
+        self.schedule_cmd_pub = self.create_publisher(
+            String, "/mission/schedule_cmd", 10
         )
         self.goal_pose_pub = self.create_publisher(
             PoseStamped, str(self.get_parameter("goal_pose_topic").value), 10
@@ -150,12 +155,21 @@ class CommandNode(Node):
             )
             return
 
+        cmd_age = time.time() - float(payload["ts"])
+        if cmd_age > self.cmd_max_age_sec and subtopic != "cmd/estop":
+            self.get_logger().warning(
+                f"Dropped stale cmd on '{subtopic}': age={cmd_age:.1f}s > max={self.cmd_max_age_sec:.1f}s"
+            )
+            return
+
         if subtopic == "cmd/estop":
             self._handle_estop(payload)
         elif subtopic == "cmd/alerts/ack":
             self._handle_alert_ack(payload)
         elif subtopic == "cmd/mission":
             self._handle_mission(payload)
+        elif subtopic == "cmd/schedule":
+            self._handle_schedule(payload)
         elif subtopic == "cmd/nav/goal":
             self._handle_nav_goal(payload)
         else:
@@ -302,6 +316,19 @@ class CommandNode(Node):
         finally:
             self._active_goal_handle = None
 
+
+    def _handle_schedule(self, payload: dict):
+        if not isinstance(payload, dict):
+            self.get_logger().warning("Rejected non-object cmd/schedule payload")
+            return
+        rounds = payload.get("rounds")
+        if not isinstance(rounds, list):
+            self.get_logger().warning("Rejected cmd/schedule without 'rounds' list")
+            return
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.schedule_cmd_pub.publish(msg)
+        self.get_logger().info(f"Forwarded cmd/schedule ({len(rounds)} round(s)) to /mission/schedule_cmd")
 
 def main(args=None):
     rclpy.init(args=args)

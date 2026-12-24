@@ -68,7 +68,8 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 | `/mission/status` / `/mission/waypoints` / `/mission/cmd` | Mission state, stations YAML mirror, and commands |
 | `/events/alerts` / `/alerts/ack` | Alert events and operator acknowledgments |
 | `/estop/state` / `/estop/trigger` / `/estop/reset` | Latching software E-stop state and controls |
-| `/camera/image` | RGB camera feed |
+| `/camera/image` | Raw RGB camera feed (`640x480` in sim; `1280x720` target on real `v4l2_camera`) |
+| `/camera/image/compressed` | Compressed JPEG RGB feed (`camera_compressed_topic` arg/remap in `real_bringup.launch.py`, `compressed_jpeg_quality: 90`). Note: sim `rgb_camera` is `640x480`; `compressed_image_transport` is not installed on the laptop, so sim relies on `vision_gateway` relay (`enable_compressed_relay: true`) unless installed. |
 | `/thermal/image` / `/thermal/image_color` | Raw and false-color thermal feeds (simulation only) |
 | `/bridge/mqtt_connected` | Bridge MQTT connection status |
 | `/dashboard/cmd_raw` | Raw incoming MQTT command relay |
@@ -86,7 +87,7 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 
 | Device | Planned Path | Status |
 | :--- | :--- | :--- |
-| ESP32 motor/sensor bridge | `/dev/ttyUSB0` (currently configured in `amr_ix1_ros2_control.xacro`) | Placeholder — finalize `udev` symlink (e.g. `/dev/amr_esp32`) |
+| ESP32 motor/sensor bridge | `/dev/esp32` (configured in `amr_ix1_ros2_control.xacro`) | Placeholder — finalize `udev` serial in `deploy/udev/99-amr-ix1.rules` |
 | RPLIDAR C1 | `/dev/ttyUSB*` | TBD — assign persistent `udev` symlink (e.g. `/dev/rplidar`) |
 | RGB Camera | `/dev/video0` | TBD — confirm on Raspberry Pi 5 |
 
@@ -101,3 +102,12 @@ MQTT keys under `wheels` match the URDF joint names verbatim.
 | Gauge inspection readings | `/inspection/readings` | `std_msgs/String` (JSON) -> MQTT `inspection/readings` (QoS 1, not retained) |
 | Hardware E-stop active flag | `/estop/hw_active` | Latched hardware E-stop input from ESP32 / safety relay |
 | Robot-side violation evidence | `~/inspection_runs/alert_evidence/` | Saved on PPE/leak violations (`patrol_<req_id>.jpg`) when server omits `evidence.saved` |
+
+## Phase 6 Autonomy Runtime Entries
+
+| Component / Topic | Current Name / Path | Notes |
+| :--- | :--- | :--- |
+| Schedule command | `/mission/schedule_cmd` | `std_msgs/String` (JSON) from MQTT `cmd/schedule` -> `MissionScheduler` |
+| Mission heartbeat | `/mission/heartbeat` | `std_msgs/Bool` at 2 Hz from `inspection_mission` -> `estop_gate_node` watchdog |
+| Schedule config | `config/mission_schedule.yaml` | Validated and atomically persisted schedule rules |
+| Status fields | `next_run`, `charging` | Added to `/mission/status` and MQTT `mission/status` |

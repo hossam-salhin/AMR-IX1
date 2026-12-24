@@ -129,62 +129,46 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 * **`status`:** `ok` | `low_confidence` | `not_found` | `bad_image`
 * **`image_quality` (optional):** `ok` | `blurry` | `glare` | `dark`
 
+* **Current camera note (Phase 6 Part 0):** Simulated RGB camera is `640x480` (`compressed_jpeg_quality: 90`); `1280x720+` is configured for the real robot's `v4l2_camera` driver.
+
 ---
 
-## 2. Low-Level Serial Protocol Skeleton (Pi <-> ESP32 <-> Motor Boards)
+## 2. Low-Level Serial Protocol (Pi <-> ESP32) — v0 PROPOSAL
 
-> **Status: v0 PROPOSAL published in `hardware/protocol_v0.md`** (awaiting confirmation from the hardware teammate).
-> Key v0 defaults: `/dev/esp32`, `115200 8N1`, binary framed (`0xAA 0x55`, `LEN`, `TYPE`, `SEQ`, `PAYLOAD`, `CRC16`), 10 Hz heartbeat both ways, motors disabled at boot, **250 ms watchdog**.
-> *Source: Robot Build and Bring-up Brief — Section 3.1.*
+> **Status: v0 PROPOSAL** (full spec in `hardware/protocol_v0.md`; not yet confirmed by the hardware teammate).
+> **Scope:** Covers only the USB-serial link between the Raspberry Pi 5 and the ESP32. The ESP32 <-> hoverboard motor board protocol is owned by the hardware teammate's firmware.
 
 ### 2.1 Link Configuration
-
-* **Pi <-> ESP32:** Port: `TBD` (`/dev/...`) | Baud rate: `TBD` | Framing: `TBD` (e.g., 8N1) | Byte order: `TBD` | Start/End markers: `TBD` | Checksum/CRC: `TBD`
-* **ESP32 <-> Front Motor Board:** `TBD`
-* **ESP32 <-> Rear Motor Board:** `TBD`
+* **Pi <-> ESP32:** Port `/dev/esp32` (udev placeholder) | `115200` baud, `8N1`, binary, **little-endian**, max payload `64` B.
+* **Framing:** `SOF` (`0xAA 0x55`, 2 B) | `LEN` (1 B) | `TYPE` (1 B) | `SEQ` (1 B) | `PAYLOAD` (`LEN` B) | `CRC16` (2 B, CRC-16/CCITT-FALSE over `[LEN, TYPE, SEQ, PAYLOAD...]`).
+* **ESP32 <-> Front / Rear Motor Boards:** *Open question for hardware teammate* (owned by ESP32 firmware).
 
 ### 2.2 Commands (Pi -> ESP32)
-
-* Speed units & scaling (rpm, ticks/s, or normalized): `TBD`
-* Allowed range: `TBD`
-* Behavior for out-of-range values: `TBD`
+* `0x01 HELLO_REQ` (`0 B`): version handshake request.
+* `0x02 ENABLE_CMD` (`2 B`): `motors_enable` (`0`/`1`), `arm_enable` (`0`/`1`). Motors start **disabled at boot**.
+* `0x03 DRIVE_CMD` (`8 B`): `wheel_vel_rad_s[4]` (`int16[4]` in `0.01 rad/s`, order `[F_L, B_L, F_R, B_R]`, `+` = forward).
+* `0x04 ARM_CMD` (`16 B`): `pos_rad[4]` (`int16[4]` in `0.001 rad`), `max_speed[4]` (`uint16[4]` in `0.001 rad/s`, `0` = safe default). Order `[shoulder_joint, elbow_joint, cam_stand_joint, cam_box_joint]`.
+* `0x05 HEARTBEAT` (`4 B`, both ways at `10 Hz`): `uptime_ms` (`uint32`).
 
 ### 2.3 Feedback (ESP32 -> Pi)
-
-* Measured wheel speed per wheel (units, scaling, rate): `TBD`
-* Hall / position counts (units, scaling, rate): `TBD`
-* Battery voltage & current (units, scaling, rate): `TBD`
-* Board temperature (units, scaling, rate): `TBD`
-* Fault flags (bitmask definitions): `TBD`
+* `0x81 HELLO_RESP` (`8 B`): `proto_major` (`0`), `proto_minor` (`1`), `fw_major/minor/patch`, `capabilities` bitmask, `reserved`.
+* `0x82 DRIVE_FB` (`24 B`, `20 Hz`): `wheel_pos_rad[4]` (`int32[4]`, `0.001 rad`), `wheel_vel_rad_s[4]` (`int16[4]`, `0.01 rad/s`).
+* `0x83 ARM_FB` (`17 B`, `10 Hz`): `pos_rad[4]` (`int16[4]`, `0.001 rad`), `vel_rad_s[4]` (`int16[4]`, `0.001 rad/s`), `flags` (bit0=`ARM_ESTIMATED`, bit1=`ARM_MOVING`).
+* `0x84 SENSORS_FB` (`15 B`, `2 Hz`): `gas_raw` (`uint16`), `gas_ppm` (`uint16`, `0.1 ppm`, `0xFFFF` if uncalibrated), `gas_warmup` (`uint8`), `battery_mv` (`uint16`), `battery_ma` (`int16`, `10 mA`, `+` discharge / `-` charge), `temp_board_f_dc`, `temp_board_r_dc`, `temp_esp_dc` (`int16`, `0.1 °C`).
+* `0x85 STATUS_FAULTS` (`6 B`, `2 Hz` & on change): `motors_enabled` (`uint8`), `estop_active` (`uint8`), `fault_mask` (`uint32`: `0x0001` WATCHDOG, `0x0002` ESTOP_ACTIVE, `0x0004` FRONT_BOARD_COMM, `0x0008` REAR_BOARD_COMM, `0x0010` UNDERVOLTAGE, `0x0020` OVERTEMP, `0x0040` CRC_ERROR, `0x0080` BAD_STATE).
 
 ### 2.4 Motor Mapping & Sign Convention
+* Wheel order: `[F_L, B_L, F_R, B_R]`; `+` = forward motion (ESP32 handles any reversed motor polarity).
+* Physical board-to-wheel wiring confirmation: *Open question for hardware teammate* (verify on blocks in Phase 7).
 
-* Front board wheels (Left / Right): `TBD`
-* Rear board wheels (Left / Right): `TBD`
-* Sign convention for forward motion: `TBD`
-* Reversed-mounted wheels (if any): `TBD`
+### 2.5 Command Watchdog & Safety Rules
+* **Timeout:** `250 ms` (`cmd_timeout_ms: 250`). No valid `DRIVE_CMD` or `HEARTBEAT` for `250 ms` -> immediately set motor speeds to `0` and raise `FAULT_WATCHDOG` (`0x0001`).
+* **E-stop & reconnect:** Physical E-stop forces speed `0`, disables motors, and sets `FAULT_ESTOP_ACTIVE`. Releasing E-stop or reconnecting never auto-enables motors.
+* **Coast vs brake on watchdog:** *Open question for hardware teammate*.
 
-### 2.5 Command Watchdog
-
-* Timeout `N` ms (target: **200–500 ms**): `TBD`
-* Action when no command arrives for `N` ms: motors **stop** (`TBD` coast vs brake).
-
-### 2.6 Limits
-
-* Max speed: `TBD`
-* Max acceleration: `TBD`
-* Current limits: `TBD`
-* Braking behavior: `TBD`
-
-### 2.7 Version Handshake
-
-* Version command / response reporting ESP32 firmware version and protocol version (so ROS 2 software can refuse a mismatch): `TBD`
-
-### 2.8 Byte Capture Examples & Firmware Reference
-
-* Speed command example (hex): `TBD`
-* Feedback frame example (hex): `TBD`
-* Firmware repository / commit link: `TBD`
+### 2.6 Limits & Open Items for Hardware Teammate
+* Max wheel speed, max acceleration, current limits, and braking behavior: *Open question for hardware teammate* (to be calibrated in Phase 7).
+* Real hex byte capture examples & ESP32 firmware repo/commit link: *Open question for hardware teammate*.
 
 ---
 
@@ -211,6 +195,7 @@ Accepts 1 to 5 images of the same gauge. The robot sends the gauge scale with ev
 | `ai/result` | 1 | No | On event | `/ai/result` |
 | `inspection/readings` | 1 | No | On event | `/inspection/readings` |
 | `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
+| `cmd/schedule` | 1 | No | On command | `/mission/schedule_cmd` (update/reload `mission_schedule.yaml`) |
 | `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
 | `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
 | `cmd/alerts/ack` | 1 | No | On command | `/alerts/ack` |
@@ -351,3 +336,10 @@ When `ppe.violation` is `true` or `leak.detected` is `true` with non-empty `regi
   "rtt_ms": 3
 }
 ```
+
+### 3.9 Phase 6 Autonomy Additions
+
+* **`mission/status` additions:** includes `next_run` (next scheduled round metadata) and `charging` (boolean dock charging flag).
+* **`/mission/heartbeat` (`std_msgs/Bool`):** published at 2 Hz by `inspection_mission`; `estop_gate_node` trips and latches E-stop after `mission_watchdog_timeout_sec` (default `3.0 s`) once armed.
+* **`cmd/schedule`:** routed via `command_node` to `/mission/schedule_cmd` with schema validation and atomic persistence to `mission_schedule.yaml`.
+* **Resiliency & fault alerts:** `telemetry_node` buffers offline `/events/alerts` and `/inspection/readings` (`deque(maxlen=200)`) and flushes QoS 1 on reconnect; `command_node` drops stale commands older than `cmd_max_age_sec` (default `15.0 s`, exempting `cmd/estop`). Navigation exhaustion emits `nav_goal_failed`; AMCL covariance/jump triggers `localization_lost`.

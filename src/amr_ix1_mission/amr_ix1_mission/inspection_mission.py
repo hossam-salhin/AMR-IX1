@@ -13,14 +13,15 @@ import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CompressedImage, Image, JointState
+from sensor_msgs.msg import BatteryState, CompressedImage, Image, JointState
 from std_msgs.msg import Bool, Float32, String
 from tf2_ros import Buffer, TransformListener
+from amr_ix1_mission.scheduler import MissionScheduler
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 # 0.0 rad on all 4 joints = Stowed / Folded on chassis (0.05 rad soft margin inside URDF limits)
@@ -113,6 +114,7 @@ class InspectionMission(Node):
 
         self.declare_parameter('daemon_mode', True)
         self.declare_parameter('auto_start', False)
+        self.declare_parameter('heartbeat_topic', '/mission/heartbeat')
         self.declare_parameter('patrol_interval_sec', 0.0)
         self.declare_parameter('auto_dock_on_complete', True)
         self.declare_parameter('dock_x', 0.0)
@@ -120,9 +122,28 @@ class InspectionMission(Node):
         self.declare_parameter('dock_yaw', 0.0)
         self.declare_parameter('dock_approach_dist', 0.85)
         self.declare_parameter('dock_reverse_speed', 0.12)
+        self.declare_parameter('battery_topic', '/battery_state')
+        self.declare_parameter('battery_start_min', 30.0)
+        self.declare_parameter('battery_return_min', 20.0)
+        self.declare_parameter('battery_resume_min', 80.0)
+        self.declare_parameter('schedule_file', '')
+        self.declare_parameter('schedule_persist_path', '~/.ros/amr_ix1_schedule.yaml')
+        self.declare_parameter('missed_schedule_policy', 'skip')
 
         # Timeouts & AI Server inspection handshake parameters
         self.declare_parameter('nav_timeout_sec', DEFAULT_NAV_TIMEOUT_SEC)
+        self.declare_parameter('nav_max_retries', 2)
+        self.declare_parameter('nav_recovery_spin_sec', 2.5)
+        self.declare_parameter('nav_recovery_spin_wz', 0.4)
+        self.declare_parameter('amcl_pose_topic', '/amcl_pose')
+        self.declare_parameter('amcl_xy_cov_on', 0.50)
+        self.declare_parameter('amcl_xy_cov_off', 0.25)
+        self.declare_parameter('amcl_yaw_cov_on', 0.35)
+        self.declare_parameter('amcl_yaw_cov_off', 0.15)
+        self.declare_parameter('amcl_debounce_sec', 2.0)
+        self.declare_parameter('amcl_jump_dist_m', 1.5)
+        self.declare_parameter('relocalize_spin_sec', 6.0)
+        self.declare_parameter('relocalize_spin_wz', 0.5)
         self.declare_parameter('arm_timeout_sec', DEFAULT_ARM_TIMEOUT_SEC)
         self.declare_parameter('wait_for_ai_ack', False)
         self.declare_parameter('ai_ack_timeout_sec', 10.0)
@@ -135,9 +156,38 @@ class InspectionMission(Node):
         self.use_thermal = bool(self.get_parameter('use_thermal').value)
         self.daemon_mode = bool(self.get_parameter('daemon_mode').value)
         self.auto_start = bool(self.get_parameter('auto_start').value)
+        self.heartbeat_topic = str(self.get_parameter('heartbeat_topic').value)
         self.patrol_interval_sec = float(self.get_parameter('patrol_interval_sec').value)
         self.auto_dock_on_complete = bool(self.get_parameter('auto_dock_on_complete').value)
+        self.battery_topic = str(self.get_parameter('battery_topic').value)
+        self.battery_start_min = float(self.get_parameter('battery_start_min').value)
+        self.battery_return_min = float(self.get_parameter('battery_return_min').value)
+        self.battery_resume_min = float(self.get_parameter('battery_resume_min').value)
+        self.battery_pct = None
+        self.battery_charging = False
+        self.battery_resume_idx = None
+        self.scheduler = None
+        self.active_round_name = ''
+        self.active_round_stations = []
+        self.next_run = None
         self.nav_timeout_sec = float(self.get_parameter('nav_timeout_sec').value)
+        self.nav_max_retries = max(0, int(self.get_parameter('nav_max_retries').value))
+        self.nav_recovery_spin_sec = max(0.0, float(self.get_parameter('nav_recovery_spin_sec').value))
+        self.nav_recovery_spin_wz = float(self.get_parameter('nav_recovery_spin_wz').value)
+        self.amcl_pose_topic = str(self.get_parameter('amcl_pose_topic').value)
+        self.amcl_xy_cov_on = float(self.get_parameter('amcl_xy_cov_on').value)
+        self.amcl_xy_cov_off = float(self.get_parameter('amcl_xy_cov_off').value)
+        self.amcl_yaw_cov_on = float(self.get_parameter('amcl_yaw_cov_on').value)
+        self.amcl_yaw_cov_off = float(self.get_parameter('amcl_yaw_cov_off').value)
+        self.amcl_debounce_sec = max(0.0, float(self.get_parameter('amcl_debounce_sec').value))
+        self.amcl_jump_dist_m = max(0.1, float(self.get_parameter('amcl_jump_dist_m').value))
+        self.relocalize_spin_sec = max(0.0, float(self.get_parameter('relocalize_spin_sec').value))
+        self.relocalize_spin_wz = float(self.get_parameter('relocalize_spin_wz').value)
+        self.amcl_xy_cov = None
+        self.amcl_yaw_cov = None
+        self.amcl_last_xy = None
+        self.amcl_bad_since = None
+        self.amcl_jump_latched = False
         self.arm_timeout_sec = float(self.get_parameter('arm_timeout_sec').value)
         self.wait_for_ai_ack = bool(self.get_parameter('wait_for_ai_ack').value)
         self.ai_ack_timeout_sec = float(self.get_parameter('ai_ack_timeout_sec').value)
@@ -173,8 +223,25 @@ class InspectionMission(Node):
             JointTrajectory, CAMERA_CONTROLLER_TOPIC, 10
         )
 
+        self.heartbeat_pub = self.create_publisher(
+            Bool, self.heartbeat_topic, 10
+        )
+        self.create_timer(0.5, self._publish_heartbeat)
         self.mission_status_pub = self.create_publisher(
             String, '/mission/status', 10
+        )
+
+        self.create_subscription(
+            String, '/mission/schedule_cmd', self._schedule_cmd_cb, 10
+        )
+        self.battery_alert_pub = self.create_publisher(
+            String, '/events/alerts', 10
+        )
+        self.create_subscription(
+            BatteryState, self.battery_topic, self._battery_cb, 10
+        )
+        self.create_subscription(
+            PoseWithCovarianceStamped, self.amcl_pose_topic, self._amcl_cb, 10
         )
 
         self.mission_waypoints_pub = self.create_publisher(
@@ -347,6 +414,159 @@ class InspectionMission(Node):
         )
         return 'timeout'
 
+    def _schedule_cmd_cb(self, msg):
+        if self.scheduler is None:
+            return
+        try:
+            payload = json.loads(msg.data)
+        except Exception as exc:
+            self.get_logger().warning(f'Rejected malformed /mission/schedule_cmd JSON: {exc}')
+            return
+        ok, err = self.scheduler.apply_update(payload)
+        if not ok:
+            self.get_logger().warning(f'Rejected /mission/schedule_cmd: {err}')
+            return
+        self.next_run = self.scheduler.next_run_info()
+        self.get_logger().info(f'Schedule updated and persisted (next_run={self.next_run})')
+
+    def _battery_cb(self, msg):
+        if msg.percentage is not None and math.isfinite(msg.percentage):
+            pct = float(msg.percentage)
+            self.battery_pct = pct * 100.0 if pct <= 1.0 else pct
+        self.battery_charging = (
+            msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
+        )
+
+    def publish_battery_alert(self, alert_type, severity, message, threshold, active=True):
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'id': f'{alert_type}_{int(time.time())}',
+            'type': alert_type,
+            'severity': severity,
+            'active': active,
+            'station': '',
+            'value': round(self.battery_pct, 1) if self.battery_pct is not None else None,
+            'threshold': threshold,
+            'unit': '%',
+            'evidence_image_path': '',
+            'ack': False,
+            'message': message,
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.battery_alert_pub.publish(msg)
+
+    def battery_ok_to_start(self):
+        return self.battery_pct is None or self.battery_pct >= self.battery_start_min
+
+    def battery_needs_return(self):
+        return self.battery_pct is not None and self.battery_pct <= self.battery_return_min
+
+    def battery_ready_to_resume(self):
+        return self.battery_pct is not None and self.battery_pct >= self.battery_resume_min
+
+    def publish_mission_alert(self, alert_type, severity, message, station='', active=True):
+        payload = {
+            'v': 1,
+            'ts': round(time.time(), 3),
+            'id': f'{alert_type}_{int(time.time())}',
+            'type': alert_type,
+            'severity': severity,
+            'active': active,
+            'station': station,
+            'value': None,
+            'threshold': None,
+            'unit': '',
+            'evidence_image_path': '',
+            'ack': False,
+            'message': message,
+        }
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.battery_alert_pub.publish(msg)
+
+    def recover_nav(self, spin_sec=None, spin_wz=None):
+        dur = self.nav_recovery_spin_sec if spin_sec is None else max(0.0, float(spin_sec))
+        wz = self.nav_recovery_spin_wz if spin_wz is None else float(spin_wz)
+        stop = Twist()
+        if dur <= 0.0 or self.estop_latched:
+            self.cmd_vel_pub.publish(stop)
+            return
+        start = self.now_sec()
+        tw = Twist()
+        tw.angular.z = wz
+        while rclpy.ok() and (self.now_sec() - start) < dur:
+            if self.estop_latched:
+                break
+            self.cmd_vel_pub.publish(tw)
+            time.sleep(0.05)
+        self.cmd_vel_pub.publish(stop)
+
+    def _amcl_cb(self, msg):
+        cov = msg.pose.covariance
+        if len(cov) >= 36:
+            self.amcl_xy_cov = float(cov[0]) + float(cov[7])
+            self.amcl_yaw_cov = float(cov[35])
+            bad = (self.amcl_xy_cov >= self.amcl_xy_cov_on) or (self.amcl_yaw_cov >= self.amcl_yaw_cov_on)
+            ok = (self.amcl_xy_cov <= self.amcl_xy_cov_off) and (self.amcl_yaw_cov <= self.amcl_yaw_cov_off)
+            if bad:
+                if self.amcl_bad_since is None:
+                    self.amcl_bad_since = self.now_sec()
+            elif ok:
+                self.amcl_bad_since = None
+        pos = msg.pose.pose.position
+        xy = (float(pos.x), float(pos.y))
+        if self.amcl_last_xy is not None:
+            jump = math.hypot(xy[0] - self.amcl_last_xy[0], xy[1] - self.amcl_last_xy[1])
+            if jump >= self.amcl_jump_dist_m:
+                self.amcl_jump_latched = True
+                self.get_logger().warning(f'AMCL pose jump detected: {jump:.2f} m')
+        self.amcl_last_xy = xy
+
+    def is_localization_lost(self):
+        if self.amcl_jump_latched:
+            return True
+        if self.amcl_bad_since is not None:
+            return (self.now_sec() - self.amcl_bad_since) >= self.amcl_debounce_sec
+        return False
+
+    def attempt_relocalize(self, station=''):
+        self.cmd_vel_pub.publish(Twist())
+        self.publish_mission_alert(
+            'localization_lost',
+            'critical',
+            f'Localization lost (xy_cov={self.amcl_xy_cov}, yaw_cov={self.amcl_yaw_cov}, jump={self.amcl_jump_latched}); rotating to re-localize',
+            station=station,
+        )
+        self.get_logger().warning(
+            f'Localization lost (xy_cov={self.amcl_xy_cov}, yaw_cov={self.amcl_yaw_cov}, jump={self.amcl_jump_latched}); spinning in place to re-localize'
+        )
+        self.recover_nav(spin_sec=self.relocalize_spin_sec, spin_wz=self.relocalize_spin_wz)
+        cov_ok = (
+            self.amcl_xy_cov is not None
+            and self.amcl_yaw_cov is not None
+            and self.amcl_xy_cov <= self.amcl_xy_cov_off
+            and self.amcl_yaw_cov <= self.amcl_yaw_cov_off
+        )
+        if cov_ok:
+            self.amcl_jump_latched = False
+            self.amcl_bad_since = None
+            self.publish_mission_alert(
+                'localization_lost',
+                'info',
+                'Localization recovered after spin-in-place recovery.',
+                station=station,
+                active=False,
+            )
+            return True
+        return False
+
+    def _publish_heartbeat(self):
+        msg = Bool()
+        msg.data = True
+        self.heartbeat_pub.publish(msg)
+
     def _estop_state_cb(self, msg):
         latched = bool(msg.data)
         if latched and not self.estop_latched:
@@ -403,10 +623,16 @@ class InspectionMission(Node):
             if name in ARM_JOINT_LIMITS and idx < len(msg.position):
                 self.latest_arm_positions[name] = float(msg.position[idx])
 
-    def get_arm_positions(self, timeout_sec=3.0):
-        start = time.monotonic()
+    def now_sec(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
 
-        while time.monotonic() - start < timeout_sec:
+    def elapsed_since(self, start_sec: float) -> float:
+        return max(0.0, self.now_sec() - start_sec)
+
+    def get_arm_positions(self, timeout_sec=3.0):
+        start = self.now_sec()
+
+        while self.now_sec() - start < timeout_sec:
             if all(j in self.latest_arm_positions for j in ARM_JOINT_NAMES):
                 return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
             time.sleep(0.05)
@@ -433,10 +659,10 @@ class InspectionMission(Node):
         ):
             return {j: self.latest_arm_positions[j] for j in ARM_JOINT_NAMES}
 
-        start = time.monotonic()
+        start = self.now_sec()
         while (
             self.arm_command_pub.get_subscription_count() == 0
-            and time.monotonic() - start < 3.0
+            and self.now_sec() - start < 3.0
         ):
             time.sleep(0.05)
 
@@ -459,8 +685,8 @@ class InspectionMission(Node):
         try:
             self.arm_command_pub.publish(trajectory)
 
-            start = time.monotonic()
-            while time.monotonic() - start < timeout_sec:
+            start = self.now_sec()
+            while self.now_sec() - start < timeout_sec:
                 if self.estop_latched:
                     self.freeze_arm()
                     raise RuntimeError('Arm motion aborted: E-STOP latched')
@@ -503,10 +729,22 @@ class InspectionMission(Node):
             return 'stowed'
         return 'deployed'
 
-    def set_arm_stowed(self, timeout_sec=None):
-        """Fold arm completely to 0.0 rad on all 4 joints (idle / navigate / docking / abort)."""
+    def set_arm_stowed(self, timeout_sec=None, retries=1):
+        """Fold arm completely to 0.0 rad on all 4 joints with bounded retry (never on E-stop)."""
         t_out = self.arm_timeout_sec if timeout_sec is None else timeout_sec
-        return self.set_arm_positions(STOWED_ARM_POSE, timeout_sec=t_out)
+        last_exc = None
+        for attempt in range(max(0, int(retries)) + 1):
+            try:
+                return self.set_arm_positions(STOWED_ARM_POSE, timeout_sec=t_out)
+            except Exception as exc:
+                last_exc = exc
+                if self.estop_latched or attempt >= max(0, int(retries)):
+                    raise
+                self.get_logger().warning(
+                    f"Arm stow attempt {attempt + 1} failed ({exc}); retrying..."
+                )
+                time.sleep(0.3)
+        raise last_exc
 
     def ensure_stowed_before_navigate(self, timeout_sec=None):
         """Hard interlock: verify arm is stowed at 0.0 rad before allowing any base navigation."""
@@ -520,8 +758,8 @@ class InspectionMission(Node):
         """Wait dwell_sec at station after aiming while allowing immediate cancel/pause interrupt."""
         if dwell_sec <= 0.0:
             return None
-        start = time.monotonic()
-        while rclpy.ok() and (time.monotonic() - start) < dwell_sec:
+        start = self.now_sec()
+        while rclpy.ok() and (self.now_sec() - start) < dwell_sec:
             with self.cmd_lock:
                 pending = (self.pending_cmd or '').lower()
             if pending in ('cancel', 'pause', 'dock') or pending.startswith('goto:'):
@@ -530,9 +768,9 @@ class InspectionMission(Node):
         return None
 
     def get_robot_pose(self, timeout_sec=3.0):
-        start = time.monotonic()
+        start = self.now_sec()
 
-        while time.monotonic() - start < timeout_sec:
+        while self.now_sec() - start < timeout_sec:
             if self.tf_buffer.can_transform(
                 'map',
                 'base_footprint',
@@ -584,12 +822,12 @@ class InspectionMission(Node):
         return position_error, abs(yaw_error), yaw_error_deg
 
     def wait_for_images(self, timeout_sec=5.0):
-        start = time.monotonic()
+        start = self.now_sec()
 
         initial_rgb = self.rgb_time
         initial_thermal = self.thermal_time
 
-        while time.monotonic() - start < timeout_sec:
+        while self.now_sec() - start < timeout_sec:
             time.sleep(0.05)
 
             rgb_fresh = (
@@ -673,6 +911,9 @@ class InspectionMission(Node):
             'index': index,
             'total': total,
             'progress': progress,
+            'next_run': self.next_run,
+            'battery_pct': round(self.battery_pct, 1) if self.battery_pct is not None else None,
+            'charging': self.battery_charging,
         })
         self.mission_status_pub.publish(msg)
 
@@ -842,9 +1083,30 @@ def main():
             try:
                 mission.set_arm_stowed()
             except Exception as exc:
-                mission.get_logger().warning(f'Could not stow arm ({reason}): {exc}')
+                mission.get_logger().error(f'ARM FAULT: could not stow arm ({reason}): {exc}')
 
         station_names = list(stations.keys())
+        sched_file = str(mission.get_parameter('schedule_file').value).strip()
+        if not sched_file:
+            try:
+                from ament_index_python.packages import get_package_share_directory
+                sched_file = os.path.join(
+                    get_package_share_directory('amr_ix1_mission'),
+                    'config', 'mission_schedule.yaml'
+                )
+            except Exception:
+                sched_file = ''
+        sched_persist = str(mission.get_parameter('schedule_persist_path').value)
+        sched_policy = str(mission.get_parameter('missed_schedule_policy').value).strip().lower()
+        try:
+            mission.scheduler = MissionScheduler(
+                sched_file, sched_persist, valid_stations=station_names,
+                policy_override=sched_policy or None
+            )
+            mission.next_run = mission.scheduler.next_run_info()
+            mission.get_logger().info(f'MissionScheduler ready (next_run={mission.next_run})')
+        except Exception as exc:
+            mission.get_logger().warning(f'MissionScheduler disabled: {exc}')
         total_stations = len(station_names)
         dock_x = float(mission.get_parameter('dock_x').value)
         dock_y = float(mission.get_parameter('dock_y').value)
@@ -854,7 +1116,7 @@ def main():
         single_goto_mode = False
         dock_mode = False
         mission.paused = not mission.auto_start
-        last_idle_since = time.monotonic()
+        last_idle_since = mission.now_sec()
 
         if total_stations > 0:
             init_state = 'navigating' if mission.auto_start else 'idle'
@@ -883,7 +1145,7 @@ def main():
                             break
                         idx = 0
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status(
                             'docked', station_names[0], 0, total_stations, phase='DOCKED'
                         )
@@ -898,19 +1160,41 @@ def main():
                             'paused', station_names[idx], idx, total_stations, phase='PAUSED'
                         )
                     elif cl == 'resume':
-                        mission.paused = False
+                        if not mission.battery_ok_to_start():
+                            mission.get_logger().warning(
+                                f'Refusing resume: battery {mission.battery_pct:.1f}% < start threshold {mission.battery_start_min:.1f}%'
+                            )
+                            mission.publish_battery_alert(
+                                'battery_start_refused', 'warning',
+                                f'Resume refused: battery {mission.battery_pct:.1f}% below {mission.battery_start_min:.1f}%',
+                                mission.battery_start_min,
+                            )
+                        else:
+                            mission.paused = False
                     elif cl == 'start':
-                        idx = 0
-                        single_goto_mode = False
-                        dock_mode = False
-                        mission.paused = False
-                        mission.get_logger().info('Full inspection patrol started via dashboard.')
+                        if not mission.battery_ok_to_start():
+                            mission.get_logger().warning(
+                                f'Refusing start: battery {mission.battery_pct:.1f}% < start threshold {mission.battery_start_min:.1f}%'
+                            )
+                            mission.publish_battery_alert(
+                                'battery_start_refused', 'warning',
+                                f'Start refused: battery {mission.battery_pct:.1f}% below {mission.battery_start_min:.1f}%',
+                                mission.battery_start_min,
+                            )
+                        else:
+                            idx = 0
+                            mission.battery_resume_idx = None
+                            single_goto_mode = False
+                            dock_mode = False
+                            mission.paused = False
+                            mission.get_logger().info('Full inspection patrol started via dashboard.')
                     elif cl == 'cancel':
                         mission.paused = True
                         single_goto_mode = False
                         dock_mode = False
+                        mission.battery_resume_idx = None
                         idx = 0
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_ai_mode('standby')
                         _safe_stow('cancel')
                         mission.publish_mission_status(
@@ -930,11 +1214,59 @@ def main():
                         else:
                             mission.get_logger().warning(f'Unknown goto station: {target_st}')
 
+                if not mission.paused and not dock_mode and mission.battery_needs_return():
+                    mission.battery_resume_idx = idx
+                    single_goto_mode = False
+                    dock_mode = True
+                    mission.get_logger().warning(
+                        f'Battery {mission.battery_pct:.1f}% <= return threshold {mission.battery_return_min:.1f}%; '
+                        f'returning to dock to charge (will resume at station index {idx}).'
+                    )
+                    mission.publish_battery_alert(
+                        'battery_return_to_dock', 'warning',
+                        f'Battery {mission.battery_pct:.1f}% <= {mission.battery_return_min:.1f}%; returning to dock to charge',
+                        mission.battery_return_min,
+                    )
+
                 if mission.paused and not dock_mode:
+                    if mission.battery_resume_idx is not None and mission.battery_ready_to_resume():
+                        idx = mission.battery_resume_idx
+                        mission.battery_resume_idx = None
+                        mission.paused = False
+                        mission.get_logger().info(
+                            f'Battery charged to {mission.battery_pct:.1f}% (>= {mission.battery_resume_min:.1f}%); '
+                            f'resuming round at station index {idx}.'
+                        )
+                        mission.publish_battery_alert(
+                            'battery_return_to_dock', 'info',
+                            f'Battery charged to {mission.battery_pct:.1f}%; resuming inspection round',
+                            mission.battery_resume_min,
+                            active=False,
+                        )
+                        continue
+                    if mission.daemon_mode and mission.scheduler is not None:
+                        mission.next_run = mission.scheduler.next_run_info()
+                        due = mission.scheduler.due_round()
+                        if due is not None:
+                            if not mission.battery_ok_to_start():
+                                mission.get_logger().warning(
+                                    f"Scheduled round '{due['name']}' deferred: battery below {mission.battery_start_min:.1f}%"
+                                )
+                            else:
+                                mission.scheduler.mark_started(due['name'])
+                                mission.next_run = mission.scheduler.next_run_info()
+                                mission.active_round_name = due['name']
+                                mission.active_round_stations = due['stations'] or list(station_names)
+                                idx = 0
+                                single_goto_mode = False
+                                dock_mode = False
+                                mission.paused = False
+                                mission.get_logger().info(f"Starting scheduled round '{due['name']}'")
+                                continue
                     if (
                         mission.daemon_mode
                         and mission.patrol_interval_sec > 0.0
-                        and (time.monotonic() - last_idle_since) >= mission.patrol_interval_sec
+                        and (mission.now_sec() - last_idle_since) >= mission.patrol_interval_sec
                     ):
                         mission.get_logger().info(
                             f'Scheduled patrol interval ({mission.patrol_interval_sec}s) reached; starting patrol.'
@@ -956,7 +1288,7 @@ def main():
                         mission.get_logger().error(f'Docking blocked by stow interlock: {exc}')
                         dock_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status(
                             'idle', station_names[0], 0, total_stations, phase='IDLE'
                         )
@@ -972,11 +1304,11 @@ def main():
                     )
                     goal = mission.make_pose(pre_x, pre_y, dock_yaw)
                     navigator.goToPose(goal)
-                    dock_nav_start = time.monotonic()
+                    dock_nav_start = mission.now_sec()
                     interrupted_dock = False
                     dock_nav_timed_out = False
                     while not navigator.isTaskComplete():
-                        if (time.monotonic() - dock_nav_start) > mission.nav_timeout_sec:
+                        if (mission.now_sec() - dock_nav_start) > mission.nav_timeout_sec:
                             navigator.cancelTask()
                             mission.get_logger().error('Pre-dock navigation timed out.')
                             dock_nav_timed_out = True
@@ -995,7 +1327,7 @@ def main():
                                 navigator.cancelTask()
                                 mission.paused = True
                                 dock_mode = False
-                                last_idle_since = time.monotonic()
+                                last_idle_since = mission.now_sec()
                                 _safe_stow('dock_cancel')
                                 mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                                 interrupted_dock = True
@@ -1024,7 +1356,7 @@ def main():
                         mission.get_logger().warning('Pre-dock staging failed; returning to idle.')
                         dock_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                         continue
 
@@ -1033,9 +1365,9 @@ def main():
                     )
                     rev_ok = False
                     max_rev_sec = (approach_dist / max(rev_speed, 0.05)) + 4.0
-                    rev_start = time.monotonic()
+                    rev_start = mission.now_sec()
                     stop_twist = Twist()
-                    while rclpy.ok() and (time.monotonic() - rev_start) < max_rev_sec:
+                    while rclpy.ok() and (mission.now_sec() - rev_start) < max_rev_sec:
                         c = mission.pop_command()
                         if c:
                             cl = c.lower()
@@ -1045,7 +1377,7 @@ def main():
                                 _safe_stow('reverse_dock_abort')
                                 if cl == 'cancel':
                                     dock_mode = False
-                                    last_idle_since = time.monotonic()
+                                    last_idle_since = mission.now_sec()
                                     mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                                 else:
                                     mission.publish_mission_status('paused', 'dock', idx, total_stations, phase='PAUSED')
@@ -1074,7 +1406,7 @@ def main():
                     if not mission.daemon_mode:
                         break
                     mission.paused = True
-                    last_idle_since = time.monotonic()
+                    last_idle_since = mission.now_sec()
                     mission.publish_mission_status('docked', 'dock', 0, total_stations, phase='DOCKED')
                     continue
 
@@ -1105,7 +1437,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1114,64 +1446,112 @@ def main():
                 mission.publish_mission_status('navigating', station_name, idx, total_stations, phase='NAVIGATE')
                 mission.get_logger().info(f'{station_name} [NAVIGATE]: arm in PATROL pose, driving to goal')
                 goal = mission.make_pose(target_x, target_y, target_yaw)
-                navigator.goToPose(goal)
-                nav_start = time.monotonic()
+                max_attempts = mission.nav_max_retries + 1
                 nav_timed_out = False
                 interrupted = False
+                result = None
 
-                while not navigator.isTaskComplete():
-                    if (time.monotonic() - nav_start) > mission.nav_timeout_sec:
-                        navigator.cancelTask()
-                        nav_timed_out = True
-                        mission.get_logger().error(
-                            f'{station_name} [NAVIGATE]: timed out after {mission.nav_timeout_sec:.1f} s'
-                        )
-                        break
-                    c = mission.pop_command()
-                    if c:
-                        cl = c.lower()
-                        if cl == 'pause':
+                for nav_attempt in range(max_attempts):
+                    navigator.goToPose(goal)
+                    nav_start = mission.now_sec()
+                    nav_timed_out = False
+
+                    while not navigator.isTaskComplete():
+                        if mission.is_localization_lost():
                             navigator.cancelTask()
-                            mission.paused = True
-                            _safe_stow('nav_pause')
-                            mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
-                            interrupted = True
-                            break
-                        elif cl == 'cancel':
-                            navigator.cancelTask()
-                            mission.paused = True
-                            single_goto_mode = False
-                            idx = 0
-                            last_idle_since = time.monotonic()
-                            mission.publish_ai_mode('standby')
-                            _safe_stow('nav_cancel')
-                            mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
-                            interrupted = True
-                            break
-                        elif cl == 'dock':
-                            navigator.cancelTask()
+                            mission.cmd_vel_pub.publish(Twist())
+                            if mission.attempt_relocalize(station=station_name):
+                                mission.get_logger().info(f'{station_name} [NAVIGATE]: re-localized; retrying goal')
+                                nav_timed_out = False
+                                result = TaskResult.CANCELED
+                                break
+                            mission.get_logger().error(
+                                f'{station_name} [NAVIGATE]: re-localization failed; returning to dock'
+                            )
+                            mission.publish_mission_alert(
+                                'localization_lost',
+                                'critical',
+                                f'Re-localization failed near {station_name}; returning to dock',
+                                station=station_name,
+                            )
                             single_goto_mode = False
                             dock_mode = True
                             interrupted = True
                             break
-                        elif cl.startswith('goto:'):
-                            target_st = c.split(':', 1)[1].strip()
-                            if target_st in stations:
+                        if (mission.now_sec() - nav_start) > mission.nav_timeout_sec:
+                            navigator.cancelTask()
+                            nav_timed_out = True
+                            mission.get_logger().error(
+                                f'{station_name} [NAVIGATE]: timed out after {mission.nav_timeout_sec:.1f} s '
+                                f'(attempt {nav_attempt + 1}/{max_attempts})'
+                            )
+                            break
+                        c = mission.pop_command()
+                        if c:
+                            cl = c.lower()
+                            if cl == 'pause':
                                 navigator.cancelTask()
-                                idx = station_names.index(target_st)
-                                single_goto_mode = True
+                                mission.paused = True
+                                _safe_stow('nav_pause')
+                                mission.publish_mission_status('paused', station_name, idx, total_stations, phase='PAUSED')
                                 interrupted = True
                                 break
-                    time.sleep(0.1)
+                            elif cl == 'cancel':
+                                navigator.cancelTask()
+                                mission.paused = True
+                                single_goto_mode = False
+                                idx = 0
+                                last_idle_since = mission.now_sec()
+                                mission.publish_ai_mode('standby')
+                                _safe_stow('nav_cancel')
+                                mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
+                                interrupted = True
+                                break
+                            elif cl == 'dock':
+                                navigator.cancelTask()
+                                single_goto_mode = False
+                                dock_mode = True
+                                interrupted = True
+                                break
+                            elif cl.startswith('goto:'):
+                                target_st = c.split(':', 1)[1].strip()
+                                if target_st in stations:
+                                    navigator.cancelTask()
+                                    idx = station_names.index(target_st)
+                                    single_goto_mode = True
+                                    interrupted = True
+                                    break
+                        time.sleep(0.1)
+
+                    if interrupted:
+                        break
+
+                    result = navigator.getResult()
+                    if not nav_timed_out and result == TaskResult.SUCCEEDED:
+                        break
+
+                    if nav_attempt < mission.nav_max_retries:
+                        reason = 'TIMEOUT' if nav_timed_out else str(result)
+                        mission.get_logger().warning(
+                            f'{station_name} [NAVIGATE]: failed ({reason}); running recovery and retrying '
+                            f'({nav_attempt + 2}/{max_attempts})'
+                        )
+                        mission.recover_nav()
 
                 if interrupted:
                     continue
 
-                result = navigator.getResult()
-
                 if nav_timed_out or result != TaskResult.SUCCEEDED:
                     fail_reason = 'TIMEOUT' if nav_timed_out else str(result)
-                    mission.get_logger().error(f'{station_name} [NAVIGATE]: failed ({fail_reason})')
+                    mission.get_logger().error(
+                        f'{station_name} [NAVIGATE]: failed after {max_attempts} attempt(s) ({fail_reason}); skipping station'
+                    )
+                    mission.publish_mission_alert(
+                        'nav_goal_failed',
+                        'warning',
+                        f'Skipping {station_name} after {max_attempts} failed nav attempt(s): {fail_reason}',
+                        station=station_name,
+                    )
                     _safe_stow('nav_failed')
                     mission.publish_mission_status('failed', station_name, idx, total_stations, phase='FAILED')
                     writer.writerow([
@@ -1186,7 +1566,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1235,7 +1615,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1272,7 +1652,7 @@ def main():
                     if single_goto_mode:
                         single_goto_mode = False
                         mission.paused = True
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                     else:
                         idx += 1
@@ -1289,7 +1669,7 @@ def main():
                         mission.paused = True
                         single_goto_mode = False
                         idx = 0
-                        last_idle_since = time.monotonic()
+                        last_idle_since = mission.now_sec()
                         mission.publish_ai_mode('standby')
                         mission.publish_mission_status('idle', station_names[0], 0, total_stations, phase='IDLE')
                     elif cl == 'dock':
@@ -1411,7 +1791,7 @@ def main():
                 if single_goto_mode:
                     single_goto_mode = False
                     mission.paused = True
-                    last_idle_since = time.monotonic()
+                    last_idle_since = mission.now_sec()
                     mission.publish_mission_status('idle', station_name, idx, total_stations, phase='IDLE')
                 else:
                     idx += 1

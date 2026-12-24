@@ -17,7 +17,7 @@ Anonymous connections are disabled (`allow_anonymous false`). Credentials are st
 
 | Username | Role | Permitted Topics |
 | :--- | :--- | :--- |
-| `bridge_user` | ROS 2 Telemetry Bridge | **Write:** `amr_ix1/+/telemetry/#`, `amr_ix1/+/mission/#`, `amr_ix1/+/events/#`, `amr_ix1/+/status`<br>**Read:** `amr_ix1/+/cmd/#` |
+| `bridge_user` | ROS 2 Telemetry Bridge | **Read/Write:** `amr_ix1/#` *(actual `dashboard/mosquitto/acl`)* |
 | `dashboard_user` | Node-RED / Web UI | **Read:** `amr_ix1/#`<br>**Write:** `amr_ix1/+/cmd/#` |
 
 ---
@@ -34,7 +34,13 @@ Anonymous connections are disabled (`allow_anonymous false`). Credentials are st
 | `mission/waypoints` | 1 | Yes | On start / update | `/mission/waypoints` (`String` JSON) or `amr_ix1_mission` YAML |
 | `mission/path` | 0 | No | On change | `/plan` (`nav_msgs/Path`, downsampled <= 120 pts) |
 | `events/alerts` | 1 | No | On event | `/events/alerts` (CH4, battery, thermal, AI PPE/leak/gauge, comms) |
-| `cmd/#` | 1 | No | On command | *(Reserved for Phase 3)* |
+| `ai/status` | 1 | Yes | On change | `/ai/status` |
+| `ai/result` | 1 | No | On event | `/ai/result` |
+| `inspection/readings` | 1 | No | On event | `/inspection/readings` |
+| `cmd/mission` | 1 | No | On command | `/mission/cmd` (`start`, `pause`, `resume`, `cancel`, `goto:<station>`, `dock`) |
+| `cmd/nav/goal` | 1 | No | On command | Nav2 `/navigate_to_pose` |
+| `cmd/estop` | 1 | No | On command | `/estop/trigger`, `/estop/reset` (`trigger` / `reset`) |
+| `cmd/alerts/ack` | 1 | No | On command | `/alerts/ack` |
 
 ---
 
@@ -245,3 +251,9 @@ mosquitto_sub -h localhost -t "amr_ix1/#" -C 1 -W 2
 
 ```
 
+## Phase 6 Autonomy Additions
+
+* **`cmd/schedule` (QoS 1, not retained):** Routed by `command_node` to `/mission/schedule_cmd` (`std_msgs/String` JSON) to update/reload `mission_schedule.yaml` with schema validation and atomic persistence.
+* **`mission/status` additions:** Added `next_run` (next scheduled round metadata) and `charging` (boolean dock charging flag).
+* **`/mission/heartbeat` (`std_msgs/Bool`):** Internal 2 Hz ROS topic from `inspection_mission` to `estop_gate_node` (trips and latches E-stop after `mission_watchdog_timeout_sec`, default `3.0 s`, once armed).
+* **Resiliency:** `telemetry_node` buffers offline `/events/alerts` and `/inspection/readings` (`deque(maxlen=200)`) and flushes QoS 1 in order on reconnect. `command_node` drops stale commands older than `cmd_max_age_sec` (default `15.0 s`), exempting `cmd/estop`.

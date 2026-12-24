@@ -100,7 +100,8 @@ class VisionGatewayNode(Node):
 
         self.declare_parameter("camera_topic", "/camera/image")
         self.declare_parameter("compressed_topic", "/camera/image/compressed")
-        self.declare_parameter("enable_compressed_relay", True)
+        self.declare_parameter("use_compressed_input", True)
+        self.declare_parameter("enable_compressed_relay", False)
         self.declare_parameter("compressed_jpeg_quality", 75)
 
         self.declare_parameter("initial_mode", "idle")
@@ -141,7 +142,9 @@ class VisionGatewayNode(Node):
 
         self.camera_topic = str(self.get_parameter("camera_topic").value).strip()
         self.compressed_topic = str(self.get_parameter("compressed_topic").value).strip()
+        self.use_compressed_input = bool(self.get_parameter("use_compressed_input").value)
         self.enable_compressed_relay = bool(self.get_parameter("enable_compressed_relay").value)
+        self._latest_jpeg: Optional[bytes] = None
         self.compressed_jpeg_quality = int(np.clip(self.get_parameter("compressed_jpeg_quality").value, 10, 100))
 
         init_mode = str(self.get_parameter("initial_mode").value).strip().lower()
@@ -238,14 +241,17 @@ class VisionGatewayNode(Node):
         )
 
         self.compressed_pub = None
-        if self.enable_compressed_relay:
+        if self.enable_compressed_relay and not self.use_compressed_input:
             self.compressed_pub = self.create_publisher(CompressedImage, self.compressed_topic, reliable_one)
 
         self.result_pub = self.create_publisher(String, "/ai/result", 10)
         self.status_pub = self.create_publisher(String, "/ai/status", status_qos)
         self.ack_pub = self.create_publisher(String, "/ai/inspect_ack", 10)
 
-        self.create_subscription(Image, self.camera_topic, self._image_cb, cam_qos)
+        if self.use_compressed_input:
+            self.create_subscription(CompressedImage, self.compressed_topic, self._compressed_cb, cam_qos)
+        else:
+            self.create_subscription(Image, self.camera_topic, self._image_cb, cam_qos)
         self.create_subscription(String, "/ai/inspect_cmd", self._inspect_cmd_cb, 10)
 
         self._worker_thread = threading.Thread(target=self._worker_loop, name="vision_ai_worker", daemon=True)
@@ -295,6 +301,17 @@ class VisionGatewayNode(Node):
                 out.format = "jpeg"
                 out.data = encoded.tobytes()
                 self.compressed_pub.publish(out)
+
+    def _compressed_cb(self, msg: CompressedImage) -> None:
+        raw = bytes(msg.data)
+        if not raw:
+            return
+        with self._frame_cond:
+            self._latest_jpeg = raw
+            self._latest_bgr = None
+            self._latest_mono = time.monotonic()
+            self._frame_seq += 1
+            self._frame_cond.notify_all()
 
     def _inspect_cmd_cb(self, msg: String) -> None:
         raw = msg.data.strip()
@@ -434,12 +451,21 @@ class VisionGatewayNode(Node):
         return enc.tobytes() if ok else None
 
     def _run_patrol_once(self) -> None:
-        frame, _, res = self._get_fresh_frame_copy(min_seq=0, wait_sec=0.0)
-        if frame is None:
-            return
-        jpeg = self._encode_jpeg(frame, self.patrol_jpeg_quality, (self.patrol_width, self.patrol_height))
+        jpeg = None
+        res = list(self._camera_res)
+        if self.use_compressed_input:
+            with self._frame_cond:
+                if self._latest_jpeg is not None and (time.monotonic() - self._latest_mono) <= self.max_frame_age_sec:
+                    jpeg = self._latest_jpeg
+        else:
+            frame, _, res = self._get_fresh_frame_copy(min_seq=0, wait_sec=0.0)
+            if frame is None:
+                return
+            jpeg = self._encode_jpeg(frame, self.patrol_jpeg_quality, (self.patrol_width, self.patrol_height))
+            if jpeg is None:
+                self._record_failure("ENCODE_ERROR")
+                return
         if jpeg is None:
-            self._record_failure("ENCODE_ERROR")
             return
 
         req_id = f"p-{uuid.uuid4().hex[:12]}"

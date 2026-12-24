@@ -77,9 +77,15 @@ def generate_launch_description():
     camera_device = DeclareLaunchArgument(
         'camera_device', default_value='/dev/video0',
         description='V4L2 device path for RGB camera')
+    camera_compressed_topic = DeclareLaunchArgument(
+        'camera_compressed_topic', default_value='/camera/image/compressed',
+        description='Unified compressed RGB topic for sim and real parity')
     use_thermal = DeclareLaunchArgument(
         'use_thermal', default_value='false',
         description='Enable thermal hotspot rule in alert_node')
+    launch_mission = DeclareLaunchArgument(
+        'launch_mission', default_value='false',
+        description='Launch inspection_mission node (use_sim_time:=false)')
 
     robot_description = ParameterValue(
         Command(['xacro ', urdf_file, ' hardware:=', LaunchConfiguration('hardware')]),
@@ -145,8 +151,17 @@ def generate_launch_description():
         ],
         remappings=[
             ('scan', '/lidar'),
-            ('scan_filtered', '/lidar_filtered'),
+            ('scan_filtered', '/lidar_box_filtered'),
         ],
+    )
+
+
+    scan_mux = Node(
+        package='amr_ix1_mission',
+        executable='scan_mux',
+        name='scan_mux',
+        output='screen',
+        parameters=[{'use_sim_time': False}],
     )
 
     bridge_include = IncludeLaunchDescription(
@@ -177,6 +192,15 @@ def generate_launch_description():
         launch_arguments={'use_sim_time': 'false'}.items(),
     )
 
+    mission_node = Node(
+        package='amr_ix1_mission',
+        executable='inspection_mission',
+        name='inspection_mission',
+        condition=IfCondition(LaunchConfiguration('launch_mission')),
+        parameters=[{'use_sim_time': False}],
+        output='screen',
+    )
+
     actions = [
         hardware,
         controllers_file,
@@ -187,15 +211,19 @@ def generate_launch_description():
         lidar_port,
         launch_camera,
         camera_device,
+        camera_compressed_topic,
         use_thermal,
+        launch_mission,
         robot_state_publisher,
         controller_manager,
         ekf_node,
         twist_stamper,
         laser_filter,
+        scan_mux,
         bridge_include,
         vision_include,
         nav_include,
+        mission_node,
     ]
 
     jsb_spawner = spawner('joint_state_broadcaster')
@@ -247,7 +275,10 @@ def generate_launch_description():
                 'camera_frame_id': 'camera_Link',
                 'image_size': [1280, 720],
             }],
-            remappings=[('image_raw', '/camera/image')],
+            remappings=[
+                ('image_raw', '/camera/image'),
+                ('image_raw/compressed', LaunchConfiguration('camera_compressed_topic')),
+            ],
             output='screen',
         ))
     else:
