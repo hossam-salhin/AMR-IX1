@@ -42,7 +42,7 @@ class TFLogger(Node):
         if not output_file:
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
             output_dir = os.path.expanduser(
-                '~/ROS2_Master_Journey/AMR_inspection/tf_logs'
+                '~/amr_ix1_tf_logs'
             )
             os.makedirs(output_dir, exist_ok=True)
             output_file = os.path.join(

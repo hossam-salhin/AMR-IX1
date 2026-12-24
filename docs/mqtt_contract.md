@@ -251,3 +251,9 @@ mosquitto_sub -h localhost -t "amr_ix1/#" -C 1 -W 2
 
 ```
 
+## Phase 6 Autonomy Additions
+
+* **`cmd/schedule` (QoS 1, not retained):** Routed by `command_node` to `/mission/schedule_cmd` (`std_msgs/String` JSON) to update/reload `mission_schedule.yaml` with schema validation and atomic persistence.
+* **`mission/status` additions:** Added `next_run` (next scheduled round metadata) and `charging` (boolean dock charging flag).
+* **`/mission/heartbeat` (`std_msgs/Bool`):** Internal 2 Hz ROS topic from `inspection_mission` to `estop_gate_node` (trips and latches E-stop after `mission_watchdog_timeout_sec`, default `3.0 s`, once armed).
+* **Resiliency:** `telemetry_node` buffers offline `/events/alerts` and `/inspection/readings` (`deque(maxlen=200)`) and flushes QoS 1 in order on reconnect. `command_node` drops stale commands older than `cmd_max_age_sec` (default `15.0 s`), exempting `cmd/estop`.
